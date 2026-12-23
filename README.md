@@ -8,7 +8,7 @@ The `posh` backend will be released as open source soon as well.
 
 ## Features
 
-- Multi-pane Ruby & gem documentation browser (Docsets, Bookmarks, Markdown reader, and Document Outline
+- Multi-pane Ruby & gem documentation browser (Docsets, Bookmarks, Markdown reader, and Document Outline)
 - Global and docset-scoped full-text & symbol search (`Ctrl/Cmd+K` or `/`)
 - Vim + desktop keyboard navigation, in-document find, bookmarks, and live docset sync
 - Ruby syntax highlighting, Nord dark and light themes
