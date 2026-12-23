@@ -1,0 +1,7 @@
+/// Bridge transport error type shared across live process and protocol modules.
+namespace posh_blood.bridge
+
+@derive(Eq, Show)
+pub struct Error {
+    pub message: str
+}

@@ -1,0 +1,531 @@
+/// Center Markdown document reader: header bar, find bar, selection controls, virtualized blocks.
+namespace posh_blood.ui
+
+pub fn draw_reader(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let ui_theme = s.theme.to_ui_theme()
+    let border_col = if s.active_pane == .Reader { p.accent } else { p.border }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(border_col)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(12.0)
+        clip_children: true
+    })
+
+    v.col("reader", ui.Box { w: .Fill, h: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+        if !s.bridge_connected {
+            draw_bridge_error_state(s, p, mut v)
+            return
+        }
+        let doc = match s.current_doc {
+            .Some(d) => d
+            .None => {
+                draw_welcome_state(s, p, mut v)
+                return
+            }
+        }
+
+        // Document header bar
+        draw_reader_header(s, doc, p, ui_theme, mut v)
+
+        // Optional in-document find bar
+        if s.find.active || !s.find.query.is_empty() {
+            draw_find_bar(s, p, ui_theme, mut v)
+        }
+
+        // Optional block-selection action bar
+        if s.selection.active {
+            draw_selection_bar(s, p, ui_theme, mut v)
+        }
+
+        ui.kit.divider_h(mut v, "reader_div", ui_theme)
+
+        // Virtualized scrollable Markdown body supporting wheel, keyboard, outline, and find jumps
+        let at = compute_list_window(s.parsed_doc, s.reader_scroll_y, s.reader_viewport_w, 720.0)
+        v.col("doc_viewport", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.list("doc_list", ui.Box { w: .Fill, h: .Fill }, at) { mut v =>
+                let i = at.first
+                while i < at.end && i < s.parsed_doc.blocks.len() {
+                    draw_doc_block(s, i, s.parsed_doc.blocks[i], p, ui_theme, mut v)
+                    i += 1u64
+                }
+            }
+        }
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => .Send(.ReaderScroll { delta_y: dy })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+priv fn draw_reader_header(
+    s: posh_blood.state.AppState,
+    doc: posh_blood.bridge.DocumentOpenResult,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let bookmarked = s.current_doc_bookmarked()
+    let star_icon: Icon = if bookmarked { .StarFilled } else { .StarOutline }
+    let header_title = if !doc.ref.is_empty() {
+        doc.ref.clone()
+    } else {
+        "${doc.library_name} ${doc.version} / ${doc.relative_path}"
+    }
+
+    v.row("reader_head", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        icon_button(mut v, "nav_back", .ArrowLeft, "", p, if s.history.can_go_back() { .Default } else { .Ghost }, false, .GoBack)
+        icon_button(mut v, "nav_fwd", .ArrowRight, "", p, if s.history.can_go_forward() { .Default } else { .Ghost }, false, .GoForward)
+        v.text("doc_crumb", header_title, v.style(ui.Style {
+            color: .Some(p.fg)
+            font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+        }))
+        v.space()
+        icon_button(mut v, "bm_btn", star_icon, "", p, if bookmarked { .Accent } else { .Default }, false, .ToggleBookmarkCurrentDoc)
+        icon_button(mut v, "copy_ref_btn", .Copy, "Copy Ref", p, .Default, false, .CopyRef)
+        icon_button(mut v, "find_btn", .Search, "Find", p, .Ghost, false, .OpenFind)
+        if doc.has_outline {
+            let out_lbl = if s.outline_visible { "Hide" } else { "Outline" }
+            icon_button(mut v, "outline_btn", .Outline, out_lbl, p, .Ghost, false, .ToggleOutline)
+        }
+    }
+}
+
+priv fn draw_find_bar(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(if s.find.active { p.accent } else { p.border })
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let input_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 5.0
+        pad: ui.Insets.xy(8.0, 4.0)
+        color: .Some(p.fg)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    v.row("find_bar", ui.Box { h: .Hug, gap: 6.0, align: .Center, style: bar_st }) { mut v =>
+        v.field("find_input", "Find in document (/)", s.find.query, ui.FieldSpec { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 26.0 }, style: input_st }) { move val =>
+            .FindQueryChanged { value: move val }
+        }
+        let status = s.find.status_text()
+        if !status.is_empty() {
+            v.text("find_cnt", status, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+        }
+        v.space()
+        icon_button(mut v, "find_prev", .ChevronUp, "", p, .Ghost, false, .FindPrev)
+        icon_button(mut v, "find_next", .ChevronDown, "", p, .Ghost, false, .FindNext)
+        icon_button(mut v, "find_clear", .Close, "", p, .Ghost, false, .FindClear)
+    }
+}
+
+priv fn draw_selection_bar(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let (lo, hi) = s.selection.bounds()
+    let count = (hi - lo) + 1u64
+    let label = if count == 1u64 { "1 block selected" } else { "$count blocks selected" }
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.selection_bg)
+        border: .Some(p.accent)
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    v.row("sel_bar", ui.Box { h: .Hug, gap: 8.0, align: .Center, style: bar_st }) { mut v =>
+        v.text("sel_lbl", label, v.style(ui.Style { color: .Some(p.selection_fg), font: ui.Font.sized(12.0, ui.FACE_MEDIUM) }))
+        v.space()
+        ui.kit.button(mut v, "sel_copy", "Copy Selection", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, ui_theme, .CopySelection)
+        ui.kit.button(mut v, "sel_clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, ui_theme, .ClearSelection)
+    }
+}
+
+priv fn draw_doc_block(
+    s: posh_blood.state.AppState,
+    block_ix: u64,
+    block: posh_blood.markdown.DocBlock,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let is_selected = s.selection.contains(block_ix)
+    let is_find_cur = s.find.is_current_block(block_ix)
+    let is_find_hit = !is_find_cur && s.find.is_match_block(block_ix)
+
+    let bg_opt: Option<ui.Color> = if is_selected {
+        .Some(p.selection_bg)
+    } else if is_find_cur {
+        .Some(p.find_current_bg)
+    } else if is_find_hit {
+        .Some(p.find_bg)
+    } else {
+        .None
+    }
+
+    let gutter = if is_find_cur { ">" } else if is_find_hit { "*" } else { " " }
+    let gutter_col = if is_find_cur { p.success } else if is_find_hit { p.info } else { p.fg_subtle }
+
+    v.row_ix(block_ix, ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 6.0
+        align: .Start
+        style: v.style(ui.Style { bg: bg_opt, radius: 6.0, pad: ui.Insets.xy(6.0, 4.0) })
+    }) { mut v =>
+        v.text("g", gutter, v.style(ui.Style { color: .Some(gutter_col), font: ui.Font.sized(12.0, ui.FACE_TABULAR_MONO) }))
+        v.col("b", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            match block.kind {
+                .Heading { level, runs } => draw_heading_block(level, runs, p, mut v)
+                .Paragraph { runs, quote_depth } => draw_paragraph_block(runs, quote_depth, p, mut v)
+                .ListItem { marker, depth, runs, quote_depth } => draw_list_item_block(marker, depth, runs, quote_depth, p, mut v)
+                .CodeBlock { language, lines, .. } => draw_code_block(block_ix, language, lines, p, ui_theme, mut v)
+                .Table { rows } => draw_table_block(rows, p, mut v)
+                .ImageBlock { destination, alt, width, height } => draw_image_block(s, destination, alt, width, height, p, mut v)
+                .Rule => ui.kit.divider_h(mut v, "hr", ui_theme)
+            }
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Down { button: .Left, .. } => .Send(.SelectBlock { block_index: block_ix, extend: ev.mods.shift })
+            _ => .Pass
+        }
+    }
+}
+
+priv fn draw_heading_block(level: u64, runs: Vec<posh_blood.markdown.InlineRun>, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let pt: f32 = if level == 1u64 { 22.0 } else if level == 2u64 { 18.0 } else if level == 3u64 { 15.5 } else { 14.0 }
+    let col = if level == 1u64 { p.accent } else if level == 2u64 { p.secondary } else { p.fg }
+    draw_inline_runs(runs, pt, ui.FACE_BOLD, col, p, mut v)
+}
+
+priv fn draw_paragraph_block(runs: Vec<posh_blood.markdown.InlineRun>, quote_depth: u64, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    if quote_depth > 0u64 {
+        let q_st = v.style(ui.Style {
+            bg: .Some(p.surface)
+            border: .Some(p.secondary)
+            border_w: 1.0
+            radius: 4.0
+            pad: ui.Insets.xy(10.0, 6.0)
+        })
+        v.col("quote", ui.Box { w: .Fill, h: .Hug, style: q_st }) { mut v =>
+            draw_inline_runs(runs, 13.5, ui.FACE_REGULAR, p.fg_muted, p, mut v)
+        }
+    } else {
+        draw_inline_runs(runs, 13.5, ui.FACE_REGULAR, p.fg, p, mut v)
+    }
+}
+
+priv fn draw_list_item_block(
+    marker: str,
+    depth: u64,
+    runs: Vec<posh_blood.markdown.InlineRun>,
+    quote_depth: u64,
+    p: Palette,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let indent_pt = (depth.to_f32() * 14.0) + (quote_depth.to_f32() * 10.0)
+    v.row("li", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets { left: indent_pt, top: 0.0, right: 0.0, bottom: 0.0, specified: true } }) { mut v =>
+        if marker == "•" {
+            v.rect("mk_dot", ui.Box { w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 }, style: v.style(ui.Style { bg: .Some(p.accent), radius: 3.0 }) })
+        } else {
+            v.text("mk", marker, v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }))
+        }
+        v.col("litxt", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+            draw_inline_runs(runs, 13.5, ui.FACE_REGULAR, p.fg, p, mut v)
+        }
+    }
+}
+
+priv fn draw_inline_runs(
+    runs: Vec<posh_blood.markdown.InlineRun>,
+    base_pt: f32,
+    base_face: u8,
+    base_col: ui.Color,
+    p: Palette,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    if runs.len() == 0u64 { return }
+
+    // Fast path: single non-link run renders as one wrapping text block
+    if runs.len() == 1u64 && runs[0u64].link_dest.is_none() {
+        let r = runs[0u64]
+        let face = resolve_run_face(r.style, base_face)
+        let col = if r.style.code { p.syn_string } else { base_col }
+        let st = v.style(ui.Style {
+            bg: if r.style.code { .Some(p.code_bg) } else { .None }
+            radius: if r.style.code { 4.0 } else { 0.0 }
+            pad: if r.style.code { ui.Insets.xy(4.0, 1.0) } else { ui.Insets.unset() }
+            color: .Some(col)
+            font: ui.Font.sized(base_pt, face)
+        })
+        v.text("txt", r.text, st)
+        return
+    }
+
+    // Rich inline flow with clickable links and styled spans
+    v.row("runs", ui.Box { w: .Fill, h: .Hug, gap: 2.0, align: .Baseline }) { mut v =>
+        for i in 0..runs.len() {
+            let r = runs[i]
+            let face = resolve_run_face(r.style, base_face)
+            let is_link = r.link_dest.is_some()
+            let col = if is_link { p.link } else if r.style.code { p.syn_string } else { base_col }
+            let st = v.style(ui.Style {
+                bg: if r.style.code { .Some(p.code_bg) } else { .None }
+                hover_bg: if is_link { .Some(p.surface_alt) } else { .None }
+                radius: if r.style.code || is_link { 4.0 } else { 0.0 }
+                pad: if r.style.code { ui.Insets.xy(4.0, 1.0) } else { ui.Insets.unset() }
+                color: .Some(col)
+                font: ui.Font.sized(base_pt, face)
+            })
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug, style: st }) { mut v =>
+                if r.link_dest is .Some(dest) {
+                    v.on_click(.ClickLink { destination: dest.clone() })
+                }
+                v.text("r", r.text, st)
+            }
+        }
+    }
+}
+
+priv fn draw_code_block(
+    block_ix: u64,
+    language: str,
+    lines: Vec<posh_blood.markdown.CodeLine>,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(p.code_bg)
+        border: .Some(p.code_border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+    })
+    let lang_label = if language.is_empty() { "code" } else { language.clone() }
+    let plain_mono = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(12.5, ui.FACE_MONO) })
+
+    v.col("code", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: box_st }) { mut v =>
+        v.row("code_head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("lang", lang_label, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO) }))
+            v.space()
+            icon_button(mut v, "copy_code", .Copy, "Copy", p, .Ghost, false, .CopyCodeBlock { block_index: block_ix })
+        }
+        v.col("code_lines", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+            for li in 0..lines.len() {
+                let line = lines[li]
+                if line.spans.len() == 0u64 {
+                    v.row_ix(li, ui.Box { h: .Hug }) { mut v =>
+                        v.text("t", if line.text.is_empty() { " " } else { line.text }, plain_mono)
+                    }
+                } else {
+                    draw_highlighted_code_line(li, line, p, plain_mono, mut v)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_highlighted_code_line(
+    line_ix: u64,
+    line: posh_blood.markdown.CodeLine,
+    p: Palette,
+    plain_st: ui.StyleId,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let text = line.text
+    let n = text.len()
+    v.row_ix(line_ix, ui.Box { w: .Fill, h: .Hug, gap: 0.0, align: .Baseline }) { mut v =>
+        let pos: u64 = 0u64
+        let seg: u64 = 0u64
+        for si in 0..line.spans.len() {
+            let sp = line.spans[si]
+            let start = sp.start
+            let end = sp.end
+            if start > pos && start <= n {
+                v.row_ix(seg, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    v.text("p", text[pos..start].clone(), plain_st)
+                }
+                seg += 1u64
+            }
+            if end > start && end <= n {
+                let col = syntax_tone_color(p, sp.tone)
+                let tok_st = v.style(ui.Style { color: .Some(col), font: ui.Font.sized(12.5, ui.FACE_MONO) })
+                v.row_ix(seg, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                    v.text("s", text[start..end].clone(), tok_st)
+                }
+                seg += 1u64
+                pos = end
+            }
+        }
+        if pos < n {
+            v.row_ix(seg, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.text("tail", text[pos..n].clone(), plain_st)
+            }
+        }
+    }
+}
+
+priv fn draw_table_block(rows: Vec<posh_blood.markdown.TableRow>, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let tbl_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.all(6.0)
+    })
+    let head_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt)
+        pad: ui.Insets.xy(8.0, 5.0)
+        color: .Some(p.fg)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+    })
+    let cell_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 5.0)
+        color: .Some(p.fg)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+    })
+    v.col("tbl", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: tbl_st }) { mut v =>
+        for ri in 0..rows.len() {
+            let row = rows[ri]
+            let st = if row.is_header { head_st } else { cell_st }
+            v.row_ix(ri, ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                for ci in 0..row.cells.len() {
+                    v.row_ix(ci, ui.Box { w: .Fill, h: .Hug, style: st }) { mut v =>
+                        v.text("c", row.cells[ci], st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_image_block(
+    s: posh_blood.state.AppState,
+    destination: str,
+    alt: str,
+    width: u64,
+    height: u64,
+    p: Palette,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let max_w = if s.reader_viewport_w > 120.0 { s.reader_viewport_w - 60.0 } else { 520.0 }
+    match s.images.lookup(destination) {
+        .Some(uploaded) => {
+            let (fw, fh) = posh_blood.markdown.fit_image_size(uploaded.width, uploaded.height, max_w, 420.0)
+            v.image("img", ui.Size { w: fw, h: fh }, uploaded.image_id)
+        }
+        .None => {
+            let (fw, fh) = posh_blood.markdown.fit_image_size(width, height, max_w, 160.0)
+            let box_st = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: 6.0
+                pad: ui.Insets.all(10.0)
+            })
+            let label = if alt.is_empty() { "[image: $destination]" } else { "[image: $alt]" }
+            v.col("img_ph", ui.Box { w: .Fixed { pt: fw }, h: .Fixed { pt: fh }, align: .Center, justify: .Center, style: box_st }) { mut v =>
+                v.text("alt", label, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+            }
+        }
+    }
+}
+
+priv fn draw_welcome_state(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(20.0)
+    })
+    v.col("welcome", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("w_card", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+            let mod_k = mod_label()
+            let title = if s.project_name.is_empty() { "POSH Documentation" } else { "POSH - ${s.project_name}" }
+            v.text("wt", title, v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(18.0, ui.FACE_BOLD) }))
+            v.text("wd", "Select a library from the sidebar or press ${mod_k}+K or `/` to search Ruby and gem docs.", v.style(ui.Style {
+                color: .Some(p.fg)
+                font: ui.Font.sized(13.5, ui.FACE_REGULAR)
+            }))
+            v.text("wh", "Shortcuts: j/k navigate | Enter open | f filter | b bookmark | Tab switch tabs | ${mod_k}+R sync", v.style(ui.Style {
+                color: .Some(p.fg_muted)
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            }))
+        }
+    }
+}
+
+priv fn draw_bridge_error_state(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.error_bg)
+        border: .Some(p.error)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(20.0)
+    })
+    v.col("bridge_err", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("err_card", ui.Box { w: .Fixed { pt: 500.0 }, h: .Hug, gap: 8.0, style: card_st }) { mut v =>
+            v.text("et", "POSH bridge unavailable", v.style(ui.Style { color: .Some(p.error), font: ui.Font.sized(16.0, ui.FACE_BOLD) }))
+            v.text("ed", s.bridge_error, v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+            v.text("eh", "Pass `--posh-bin /path/to/posh` or set `$$POSH_BIN` to point to a `posh` binary with `posh bridge`.", v.style(ui.Style {
+                color: .Some(p.fg_muted)
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            }))
+        }
+    }
+}
+
+priv fn resolve_run_face(st: posh_blood.markdown.InlineStyle, base_face: u8) -> u8 {
+    if st.code { ui.FACE_MONO } else if st.bold { ui.FACE_BOLD } else { base_face }
+}
+
+/// Computes the realized `ui.ListAt` slice of document blocks visible at `scroll_y`.
+pub fn compute_list_window(doc: posh_blood.markdown.ParsedDocument, scroll_y: f32, viewport_w: f32, viewport_h: f32) -> ui.ListAt {
+    let n = doc.blocks.len()
+    if n == 0u64 {
+        return ui.ListAt.none()
+    }
+    let y: f32 = 0.0
+    let first: u64 = 0u64
+    let within: f32 = 0.0
+    let found_first = false
+    let i: u64 = 0u64
+    while i < n {
+        let h = posh_blood.markdown.estimate_block_height(doc.blocks[i], viewport_w)
+        if !found_first && (y + h > scroll_y || i + 1u64 == n) {
+            first = i
+            within = if scroll_y > y { scroll_y - y } else { 0.0 }
+            found_first = true
+            break
+        }
+        y += h
+        i += 1u64
+    }
+    let end = first
+    let covered: f32 = -within
+    let target_h = viewport_h + 260.0
+    while end < n && covered < target_h {
+        covered += posh_blood.markdown.estimate_block_height(doc.blocks[end], viewport_w)
+        end += 1u64
+    }
+    if end <= first { end = first + 1u64 }
+    ui.ListAt { first, end, anchor: first, top: -within, sticky: .None, count: n }
+}

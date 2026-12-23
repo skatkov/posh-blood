@@ -1,0 +1,128 @@
+/// In-document case-insensitive find (`/` + `n`/`N`) and block-range text selection.
+namespace posh_blood.markdown
+
+pub struct DocumentFind {
+    pub active: bool = false
+    pub query: str = ""
+    pub match_blocks: Vec<u64> = []
+    pub current: u64 = 0u64
+}
+
+pub fn DocumentFind.new() -> DocumentFind {
+    DocumentFind {}
+}
+
+pub fn DocumentFind.perform(mut f: DocumentFind, query: str, doc: ParsedDocument) {
+    f.query = query.trim()
+    f.current = 0u64
+    f.rebuild(doc)
+}
+
+pub fn DocumentFind.rebuild(mut f: DocumentFind, doc: ParsedDocument) {
+    f.match_blocks.clear()
+    if f.query.is_empty() {
+        f.current = 0u64
+        return
+    }
+    let needle = ascii_lower(f.query)
+    let i: u64 = 0u64
+    while i < doc.blocks.len() {
+        if ascii_lower(doc.blocks[i].plain_text).contains(needle) {
+            f.match_blocks.push(i)
+        }
+        i += 1u64
+    }
+    if f.match_blocks.len() == 0u64 {
+        f.current = 0u64
+    } else if f.current >= f.match_blocks.len() {
+        f.current = f.match_blocks.len() - 1u64
+    }
+}
+
+pub fn DocumentFind.clear(mut f: DocumentFind) {
+    f.active = false
+    f.query = ""
+    f.match_blocks.clear()
+    f.current = 0u64
+}
+
+pub fn DocumentFind.next_match(mut f: DocumentFind) -> Option<u64> {
+    let n = f.match_blocks.len()
+    if n == 0u64 { return .None }
+    f.current = (f.current + 1u64) % n
+    .Some(f.match_blocks[f.current])
+}
+
+pub fn DocumentFind.prev_match(mut f: DocumentFind) -> Option<u64> {
+    let n = f.match_blocks.len()
+    if n == 0u64 { return .None }
+    f.current = (f.current + n - 1u64) % n
+    .Some(f.match_blocks[f.current])
+}
+
+pub fn DocumentFind.current_block(f: DocumentFind) -> Option<u64> {
+    f.match_blocks.get_cloned(f.current)
+}
+
+pub fn DocumentFind.is_match_block(f: DocumentFind, block_ix: u64) -> bool {
+    f.match_blocks.contains(block_ix)
+}
+
+pub fn DocumentFind.is_current_block(f: DocumentFind, block_ix: u64) -> bool {
+    f.current_block() == .Some(block_ix)
+}
+
+/// Formats the status counter matching `posh/tui/viewer.go:footerHelp`.
+pub fn DocumentFind.status_text(f: DocumentFind) -> str {
+    if f.query.is_empty() { return "" }
+    let n = f.match_blocks.len()
+    if n == 0u64 {
+        return "\"${f.query}\": 0 matching blocks"
+    }
+    "\"${f.query}\": ${f.current + 1u64}/$n matching blocks"
+}
+
+/// Selection range over parsed document blocks for drag-to-select + clipboard copy.
+@derive(Copy, Eq, Show)
+pub struct BlockSelection {
+    pub active: bool = false
+    pub anchor_block: u64 = 0u64
+    pub focus_block: u64 = 0u64
+}
+
+pub fn BlockSelection.empty(s: BlockSelection) -> bool {
+    !s.active
+}
+
+pub fn BlockSelection.bounds(s: BlockSelection) -> (u64, u64) {
+    if s.anchor_block <= s.focus_block {
+        (s.anchor_block, s.focus_block)
+    } else {
+        (s.focus_block, s.anchor_block)
+    }
+}
+
+pub fn BlockSelection.contains(s: BlockSelection, block_ix: u64) -> bool {
+    if !s.active { return false }
+    let (lo, hi) = s.bounds()
+    block_ix >= lo && block_ix <= hi
+}
+
+/// Extracts plain text across the selected block range for clipboard copy.
+pub fn extract_selected_text(doc: ParsedDocument, sel: BlockSelection) -> str {
+    if !sel.active || doc.blocks.len() == 0u64 { return "" }
+    let (lo, hi) = sel.bounds()
+    let max_ix = doc.blocks.len() - 1u64
+    let end = if hi > max_ix { max_ix } else { hi }
+    let out = std.bytes.Bytes.new()
+    let i = lo
+    while i <= end {
+        let text = doc.blocks[i].plain_text.trim()
+        if !text.is_empty() {
+            if out.len() > 0u64 { out.push_str("\n\n") }
+            out.push_str(text)
+        }
+        i += 1u64
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}

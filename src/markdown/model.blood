@@ -1,0 +1,129 @@
+/// Structured Markdown document IR for GPU rendering, anchor lookup, find, and text selection.
+namespace posh_blood.markdown
+
+@derive(Copy, Eq, Show)
+pub struct InlineStyle {
+    pub bold: bool = false
+    pub italic: bool = false
+    pub strike: bool = false
+    pub code: bool = false
+    pub link: bool = false
+}
+
+@derive(Eq, Show)
+pub struct InlineRun {
+    pub text: str = ""
+    pub style: InlineStyle = InlineStyle {}
+    pub link_dest: Option<str> = .None
+}
+
+@derive(Eq, Show)
+pub struct CodeLine {
+    pub text: str = ""
+    pub spans: Vec<syntax.Span> = []
+}
+
+@derive(Eq, Show)
+pub struct TableRow {
+    pub cells: Vec<str> = []
+    pub is_header: bool = false
+}
+
+@derive(Eq, Show)
+pub enum BlockKind {
+    Heading { level: u64, runs: Vec<InlineRun> }
+    Paragraph { runs: Vec<InlineRun>, quote_depth: u64 }
+    CodeBlock { language: str, raw: str, lines: Vec<CodeLine> }
+    ListItem { marker: str, depth: u64, runs: Vec<InlineRun>, quote_depth: u64 }
+    Table { rows: Vec<TableRow> }
+    ImageBlock { destination: str, alt: str, width: u64, height: u64 }
+    Rule
+}
+
+@derive(Eq, Show)
+pub struct DocBlock {
+    pub source_line: u64 = 0u64
+    pub plain_text: str = ""
+    pub kind: BlockKind = .Rule
+}
+
+pub struct ParsedDocument {
+    pub blocks: Vec<DocBlock> = []
+    /// Maps every anchor ID (heading IDs and `<a id="...">` targets) to its block index.
+    pub anchor_blocks: Map<str, u64> = Map.new()
+    /// Maps anchor ID -> outline heading index when available.
+    pub anchor_headings: Map<str, u64> = Map.new()
+}
+
+pub fn ParsedDocument.new() -> ParsedDocument {
+    ParsedDocument {}
+}
+
+pub fn ParsedDocument.resolve_anchor(doc: ParsedDocument, fragment: str) -> Option<(u64, Option<u64>)> {
+    if doc.anchor_blocks.lookup(fragment) is .Some(block_ix) {
+        return .Some((block_ix, doc.anchor_headings.lookup(fragment)))
+    }
+    let lower = ascii_lower(fragment)
+    if doc.anchor_blocks.lookup(lower) is .Some(block_ix) {
+        return .Some((block_ix, doc.anchor_headings.lookup(lower)))
+    }
+    .None
+}
+
+/// Estimates logical point height of a block at `content_width` for `ui.VList` scroll offsets.
+pub fn estimate_block_height(block: DocBlock, content_width: f32) -> f32 {
+    let usable_w = if content_width > 120.0 { content_width } else { 480.0 }
+    let chars_per_line = (usable_w / 8.2).to_u64()
+    let cpl = if chars_per_line > 20u64 { chars_per_line } else { 20u64 }
+    match block.kind {
+        .Heading { level, .. } => {
+            let line_h: f32 = if level == 1u64 { 34.0 } else if level == 2u64 { 28.0 } else { 24.0 }
+            let lines = wrap_line_count(block.plain_text.len(), cpl)
+            lines.to_f32() * line_h + 14.0
+        }
+        .Paragraph { .. } => {
+            let lines = wrap_line_count(block.plain_text.len(), cpl)
+            lines.to_f32() * 21.0 + 10.0
+        }
+        .ListItem { .. } => {
+            let lines = wrap_line_count(block.plain_text.len(), if cpl > 6u64 { cpl - 6u64 } else { 14u64 })
+            lines.to_f32() * 21.0 + 6.0
+        }
+        .CodeBlock { lines, .. } => {
+            let count = if lines.len() > 0u64 { lines.len() } else { 1u64 }
+            count.to_f32() * 19.0 + 44.0
+        }
+        .Table { rows } => {
+            rows.len().to_f32() * 28.0 + 12.0
+        }
+        .ImageBlock { width, height, .. } => {
+            let (_w, h) = fit_image_size(width, height, usable_w, 420.0)
+            h + 16.0
+        }
+        .Rule => 16.0
+    }
+}
+
+pub fn fit_image_size(width: u64, height: u64, max_w: f32, max_h: f32) -> (f32, f32) {
+    if width == 0u64 || height == 0u64 {
+        return (240.0, 140.0)
+    }
+    let w = width.to_f32()
+    let h = height.to_f32()
+    let scale = 1.0
+    if w > max_w {
+        scale = max_w / w
+    }
+    if h * scale > max_h {
+        scale = max_h / h
+    }
+    let fw = if w * scale < 16.0 { 16.0 } else { w * scale }
+    let fh = if h * scale < 16.0 { 16.0 } else { h * scale }
+    (fw, fh)
+}
+
+priv fn wrap_line_count(byte_len: u64, cpl: u64) -> u64 {
+    if byte_len == 0u64 { return 1u64 }
+    let lines = (byte_len + cpl - 1u64) / cpl
+    if lines < 1u64 { 1u64 } else { lines }
+}

@@ -1,0 +1,1318 @@
+/// Root Elm application state, messages, side-effect queue, and full TUI-parity reducer.
+namespace posh_blood.state
+
+@derive(Copy, Eq, Show)
+pub enum ActivePane {
+    Sidebar
+    Reader
+    Outline
+}
+
+@derive(Copy, Eq, Show)
+pub enum SidebarTab {
+    Docsets
+    Bookmarks
+}
+
+@derive(Copy, Eq, Show)
+pub enum ActiveInput {
+    None
+    SidebarFilter
+    GlobalSearch
+    DocFind
+    ProjectPath
+}
+
+/// Tracks what RPC a numeric JSON-RPC request ID corresponds to.
+@derive(Eq, Show)
+pub enum RequestKind {
+    Hello
+    ProjectOpen
+    DocsetContents { docset: posh_blood.bridge.DocsetInfo }
+    SearchQuery
+    DocumentOpen { push_history: bool, loc: DocLocation }
+    ResolveLink { destination: str }
+    ReadImage { destination: str }
+    BookmarksList
+    BookmarksSet { key: BookmarkKey, bookmarked: bool }
+    SyncStart
+    SyncCancel
+}
+
+/// Side effects emitted by the pure reducer and executed by the live host (or inspected in tests).
+@derive(Eq, Show)
+pub enum AppEffect {
+    BridgeRequest { id: u64, method: str, params_json: Option<str> }
+    BridgeCancel { target_id: u64 }
+    CopyClipboard { text: str, success_message: str }
+    OpenExternalUrl { url: str }
+    PickDirectoryNative { current_dir: str }
+    ListDirectory { dir: str }
+}
+
+/// All UI, keyboard, pointer, timer, and lifecycle messages handled by `AppState.update`.
+@derive(Eq, Show)
+pub enum Msg {
+    Noop
+    BridgeDrain
+    ToggleTheme
+    FocusPane { pane: ActivePane }
+    ToggleOutline
+    ResizeSidebar { width: f32 }
+    ResizeOutline { width: f32 }
+    // Project
+    OpenProject { path: str }
+    OpenProjectPicker
+    CloseProjectPicker
+    ProjectPickerPathChanged { value: str }
+    ProjectPickerEnterDir { name: str }
+    ProjectPickerParent
+    ProjectPickerSubmit
+    // Sidebar & filter
+    SwitchSidebarTab { tab: SidebarTab }
+    ToggleSidebarTab
+    SidebarMove { delta: i64 }
+    SidebarActivate
+    OpenDocset { index: u64 }
+    CloseDocset
+    SelectDocsetSection { index: u64 }
+    StepDocsetSection { delta: i64 }
+    FocusFilter
+    FilterChanged { value: str }
+    ClearFilter
+    // Bookmarks
+    ToggleBookmarkSelected
+    ToggleBookmarkCurrentDoc
+    PromptRemoveBookmark { index: u64 }
+    ConfirmRemoveBookmark
+    CancelRemoveBookmark
+    // Search
+    OpenGlobalSearch
+    OpenScopedSearch
+    CloseSearch
+    SearchQueryChanged { value: str }
+    SearchDebounceFired { gen: u64 }
+    SearchToggleScope
+    SearchFocusResults
+    SearchEditQuery
+    SearchMove { delta: i64 }
+    SearchActivateSelected
+    SearchOpenIndex { index: u64 }
+    SearchBookmarkSelected
+    // Reader & navigation
+    OpenDocumentItem { index: u64 }
+    OpenBookmarkItem { index: u64 }
+    GoBack
+    GoForward
+    CollapseDocuments
+    ReaderScroll { delta_y: f32 }
+    JumpToHeading { index: u64 }
+    ClickLink { destination: str }
+    CopyRef
+    CopyCodeBlock { block_index: u64 }
+    SelectBlock { block_index: u64, extend: bool }
+    CopySelection
+    ClearSelection
+    // In-document find
+    OpenFind
+    FindQueryChanged { value: str }
+    FindSubmit
+    FindNext
+    FindPrev
+    FindClear
+    // Sync
+    SyncPromptToggle
+    SyncPromptConfirm
+    SyncPromptDismiss
+    StartSync
+    CancelSync
+    DismissSyncError
+    // Status & quit
+    StatusExpired { id: u64 }
+    RequestQuit
+    ConfirmQuit
+    CancelQuit
+}
+
+pub struct AppState {
+    pub theme: posh_blood.ui.ThemeMode = .Dark
+    pub active_pane: ActivePane = .Sidebar
+    pub active_input: ActiveInput = .None
+    pub sidebar_width: f32 = 276.0
+    pub outline_width: f32 = 236.0
+    pub outline_visible: bool = true
+
+    // Bridge bookkeeping
+    pub posh_version: str = ""
+    pub bridge_connected: bool = true
+    pub bridge_error: str = ""
+    pub next_req_id: u64 = 1u64
+    pub pending_requests: Map<u64, RequestKind> = Map.new()
+    pub effects: Vec<AppEffect> = []
+
+    // Project & sidebar
+    pub project_dir: str = ""
+    pub project_name: str = ""
+    pub ruby_version: str = ""
+    pub total_libraries: u64 = 0u64
+    pub docsets: Vec<posh_blood.bridge.DocsetInfo> = []
+    pub git_libraries: Vec<posh_blood.bridge.GitLibraryInfo> = []
+    pub project_load_error: str = ""
+    pub sidebar_tab: SidebarTab = .Docsets
+    pub sidebar_filter: str = ""
+    pub docset_selected: u64 = 0u64
+
+    // Open docset drill-down
+    pub active_docset: Option<posh_blood.bridge.DocsetContentsResult> = .None
+    pub active_section: u64 = 0u64
+    pub content_selected: u64 = 0u64
+
+    // Bookmarks
+    pub bookmark_items: Vec<posh_blood.bridge.BookmarkItem> = []
+    pub bookmarks_loaded: bool = false
+    pub bookmark_selected: u64 = 0u64
+    pub bookmarks: BookmarkSession = BookmarkSession.new()
+    pub remove_bookmark_modal: Option<posh_blood.bridge.BookmarkItem> = .None
+
+    // Search
+    pub search: SearchState = SearchState.new()
+
+    // Document reader
+    pub history: NavigationHistory = NavigationHistory.new()
+    pub current_doc: Option<posh_blood.bridge.DocumentOpenResult> = .None
+    pub parsed_doc: posh_blood.markdown.ParsedDocument = posh_blood.markdown.ParsedDocument.new()
+    pub active_heading: u64 = 0u64
+    pub reader_scroll_y: f32 = 0.0
+    pub reader_viewport_w: f32 = 640.0
+    pub find: posh_blood.markdown.DocumentFind = posh_blood.markdown.DocumentFind.new()
+    pub selection: posh_blood.markdown.BlockSelection = posh_blood.markdown.BlockSelection {}
+    pub images: posh_blood.images.ImageCache = posh_blood.images.ImageCache.new()
+
+    // Sync
+    pub sync: SyncState = SyncState.new()
+
+    // Modals & status
+    pub project_picker_open: bool = false
+    pub project_picker_path: str = ""
+    pub project_picker_dirs: Vec<str> = []
+    pub confirm_quit: bool = false
+    pub status: StatusBanner = StatusBanner.new()
+}
+
+pub fn AppState.new(initial_project: str) -> AppState {
+    AppState {
+        project_dir: initial_project.clone()
+        project_picker_path: initial_project.clone()
+    }
+}
+
+pub fn AppState.has_pending_bridge_work(s: AppState) -> bool {
+    s.pending_requests.len() > 0u64 || s.sync.syncing
+}
+
+pub fn AppState.has_modal_open(s: AppState) -> bool {
+    s.confirm_quit
+        || s.remove_bookmark_modal.is_some()
+        || s.project_picker_open
+        || s.sync.syncing
+        || !s.sync.error_dialog.is_empty()
+}
+
+/// Enqueues `bridge/hello` and initial `project/open` on startup.
+pub fn AppState.bootstrap(mut s: AppState) {
+    let _ = s.enqueue_request("bridge/hello", .None, .Hello)
+    s.request_open_project(s.project_dir.clone())
+}
+
+pub fn AppState.enqueue_request(mut s: AppState, method: str, move params_json: Option<str>, move kind: RequestKind) -> u64 {
+    let id = s.next_req_id
+    s.next_req_id += 1u64
+    s.pending_requests.insert(id, move kind)
+    s.effects.push(.BridgeRequest { id, method: method.clone(), params_json: move params_json })
+    id
+}
+
+pub fn AppState.enqueue_cancel(mut s: AppState, target_id: u64) {
+    let _ = s.pending_requests.remove(target_id)
+    s.effects.push(.BridgeCancel { target_id })
+}
+
+pub fn AppState.set_status(mut s: AppState, tone: StatusTone, message: str, mut cmds: ui.Cmds<Msg>) {
+    let id = s.status.set(tone, message)
+    if !s.status.is_empty() {
+        cmds.after(std.time.millis(DEFAULT_STATUS_TTL_MS.to_i64()), .StatusExpired { id })
+    }
+}
+
+pub fn AppState.request_open_project(mut s: AppState, path: str) {
+    let params = std.json.encode(posh_blood.bridge.ProjectOpenParams { path: path.clone() })
+    let _ = s.enqueue_request("project/open", .Some(move params), .ProjectOpen)
+}
+
+pub fn AppState.request_bookmarks(mut s: AppState) {
+    if s.project_dir.is_empty() { return }
+    let params = std.json.encode(posh_blood.bridge.BookmarksListParams { project_dir: s.project_dir.clone() })
+    let _ = s.enqueue_request("bookmarks/list", .Some(move params), .BookmarksList)
+}
+
+pub fn AppState.request_docset_contents(mut s: AppState, docset: posh_blood.bridge.DocsetInfo) {
+    let params = std.json.encode(posh_blood.bridge.DocsetContentsParams {
+        project_dir: s.project_dir.clone()
+        library_type: docset.library_type.clone()
+        library_name: docset.library_name.clone()
+        version: docset.version.clone()
+        kind: docset.kind.clone()
+    })
+    let _ = s.enqueue_request("docset/contents", .Some(move params), .DocsetContents { docset: docset.clone() })
+}
+
+pub fn AppState.request_open_document(mut s: AppState, move loc: DocLocation, push_history: bool) {
+    let params = std.json.encode(posh_blood.bridge.DocumentOpenParams {
+        project_dir: s.project_dir.clone()
+        library_type: loc.library_type.clone()
+        library_name: loc.library_name.clone()
+        version: loc.version.clone()
+        kind: loc.docset_kind.clone()
+        path: loc.path.clone()
+        fragment: loc.fragment.clone()
+    })
+    let _ = s.enqueue_request("document/open", .Some(move params), .DocumentOpen { push_history, loc: move loc })
+}
+
+/// Computes filtered docset indices using `pkg/fuzzy`.
+pub fn AppState.filtered_docset_indices(s: AppState) -> Vec<u64> {
+    let n = s.docsets.len()
+    let q = s.sidebar_filter.trim()
+    if q.is_empty() {
+        let all = Vec.with_capacity<u64>(n)
+        for i in 0..n { all.push(i) }
+        return all
+    }
+    let lines = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        let d = s.docsets[i]
+        lines.push("${d.display_kind} ${d.library_name} ${d.version}")
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+    let out = Vec.with_capacity<u64>(ranked.len())
+    for i in 0..ranked.len() { out.push(ranked[i].index) }
+    out
+}
+
+/// Computes filtered indices within the active docset section using `pkg/fuzzy`.
+pub fn AppState.filtered_content_indices(s: AppState) -> Vec<u64> {
+    let items = s.current_section_items()
+    let n = items.len()
+    let q = s.sidebar_filter.trim()
+    if q.is_empty() {
+        let all = Vec.with_capacity<u64>(n)
+        for i in 0..n { all.push(i) }
+        return all
+    }
+    let lines = Vec.with_capacity<str>(n)
+    for i in 0..n { lines.push(items[i].filter_value.clone()) }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+    let out = Vec.with_capacity<u64>(ranked.len())
+    for i in 0..ranked.len() { out.push(ranked[i].index) }
+    out
+}
+
+/// Computes filtered bookmark indices using `pkg/fuzzy`.
+pub fn AppState.filtered_bookmark_indices(s: AppState) -> Vec<u64> {
+    let n = s.bookmark_items.len()
+    let q = s.sidebar_filter.trim()
+    if q.is_empty() {
+        let all = Vec.with_capacity<u64>(n)
+        for i in 0..n { all.push(i) }
+        return all
+    }
+    let lines = Vec.with_capacity<str>(n)
+    for i in 0..n {
+        let b = s.bookmark_items[i]
+        lines.push("${b.title} ${b.library_name}")
+    }
+    let matcher = fuzzy.Matcher.new(.Smart)
+    let ranked = matcher.rank_lines(q, lines.view_of(), 0u64, .Fuzzy)
+    let out = Vec.with_capacity<u64>(ranked.len())
+    for i in 0..ranked.len() { out.push(ranked[i].index) }
+    out
+}
+
+pub fn AppState.current_section_items(s: AppState) -> Vec<posh_blood.bridge.DocsetContentItem> {
+    if s.active_docset is .Some(ds) {
+        if s.active_section < ds.sections.len() {
+            return ds.sections[s.active_section].items.clone()
+        }
+    }
+    []
+}
+
+pub fn AppState.current_doc_bookmarked(s: AppState) -> bool {
+    if s.current_doc is .Some(doc) {
+        let key = BookmarkKey {
+            library_type: doc.library_type.clone()
+            library_name: doc.library_name.clone()
+            docset_kind: doc.docset_kind.clone()
+            document_path: doc.relative_path.clone()
+        }
+        return s.bookmarks.resolve(key, doc.bookmark.bookmarked)
+    }
+    false
+}
+
+/// Pure Elm update function driving every interaction in `posh-blood`.
+pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Noop => {}
+        .BridgeDrain => {}
+        .ToggleTheme => { s.theme = s.theme.toggle() }
+        .FocusPane { pane } => {
+            s.active_pane = pane
+            if s.active_input is .SidebarFilter && pane != .Sidebar {
+                s.active_input = .None
+            }
+        }
+        .ToggleOutline => { s.outline_visible = !s.outline_visible }
+        .ResizeSidebar { width } => {
+            s.sidebar_width = clamp_f32(width, 190.0, 440.0)
+        }
+        .ResizeOutline { width } => {
+            s.outline_width = clamp_f32(width, 160.0, 380.0)
+        }
+
+        // --- Project ---
+        .OpenProject { path } => {
+            s.project_picker_open = false
+            s.active_input = .None
+            s.active_docset = .None
+            s.current_doc = .None
+            s.parsed_doc = posh_blood.markdown.ParsedDocument.new()
+            s.history.clear()
+            s.bookmarks_loaded = false
+            s.request_open_project(path)
+        }
+        .OpenProjectPicker => {
+            s.project_picker_open = true
+            s.project_picker_path = s.project_dir.clone()
+            s.active_input = .ProjectPath
+            s.effects.push(.PickDirectoryNative { current_dir: s.project_dir.clone() })
+            if !s.project_dir.is_empty() {
+                s.effects.push(.ListDirectory { dir: s.project_dir.clone() })
+            }
+        }
+        .CloseProjectPicker => {
+            s.project_picker_open = false
+            s.active_input = .None
+        }
+        .ProjectPickerPathChanged { value } => {
+            s.project_picker_path = move value
+        }
+        .ProjectPickerEnterDir { name } => {
+            let next = std.path.join(s.project_picker_path, name)
+            s.project_picker_path = next.clone()
+            s.effects.push(.ListDirectory { dir: move next })
+        }
+        .ProjectPickerParent => {
+            let parent = try { std.path.parent(s.project_picker_path)? } catch { NotFound {} => s.project_picker_path.clone() }
+            s.project_picker_path = parent.clone()
+            s.effects.push(.ListDirectory { dir: move parent })
+        }
+        .ProjectPickerSubmit => {
+            let target = s.project_picker_path.trim()
+            if !target.is_empty() {
+                s.project_picker_open = false
+                s.active_input = .None
+                s.request_open_project(target)
+            }
+        }
+
+        // --- Sidebar & filter ---
+        .SwitchSidebarTab { tab } => {
+            s.sidebar_tab = tab
+            s.active_docset = .None
+            s.sidebar_filter = ""
+            s.active_input = .None
+            if tab == .Bookmarks && !s.bookmarks_loaded {
+                s.request_bookmarks()
+            }
+        }
+        .ToggleSidebarTab => {
+            let next: SidebarTab = if s.sidebar_tab == .Docsets { .Bookmarks } else { .Docsets }
+            cmds.send(.SwitchSidebarTab { tab: next })
+        }
+        .SidebarMove { delta } => {
+            if s.sidebar_tab == .Bookmarks {
+                let count = s.filtered_bookmark_indices().len()
+                s.bookmark_selected = step_index(s.bookmark_selected, delta, count)
+            } else if s.active_docset.is_some() {
+                let count = s.filtered_content_indices().len()
+                s.content_selected = step_index(s.content_selected, delta, count)
+            } else {
+                let count = s.filtered_docset_indices().len()
+                s.docset_selected = step_index(s.docset_selected, delta, count)
+            }
+        }
+        .SidebarActivate => {
+            if s.sidebar_tab == .Bookmarks {
+                let vis = s.filtered_bookmark_indices()
+                if s.bookmark_selected < vis.len() {
+                    cmds.send(.OpenBookmarkItem { index: vis[s.bookmark_selected] })
+                }
+            } else if s.active_docset.is_some() {
+                let vis = s.filtered_content_indices()
+                if s.content_selected < vis.len() {
+                    cmds.send(.OpenDocumentItem { index: vis[s.content_selected] })
+                }
+            } else {
+                let vis = s.filtered_docset_indices()
+                if s.docset_selected < vis.len() {
+                    cmds.send(.OpenDocset { index: vis[s.docset_selected] })
+                }
+            }
+        }
+        .OpenDocset { index } => {
+            if index < s.docsets.len() {
+                let docset = s.docsets[index].clone()
+                s.sidebar_filter = ""
+                s.active_input = .None
+                s.active_section = 0u64
+                s.content_selected = 0u64
+                s.request_docset_contents(docset)
+            }
+        }
+        .CloseDocset => {
+            s.active_docset = .None
+            s.sidebar_filter = ""
+            s.active_input = .None
+        }
+        .SelectDocsetSection { index } => {
+            if s.active_docset is .Some(ds) {
+                if index < ds.sections.len() {
+                    s.active_section = index
+                    s.content_selected = 0u64
+                }
+            }
+        }
+        .StepDocsetSection { delta } => {
+            if s.active_docset is .Some(ds) {
+                let n = ds.sections.len()
+                if n > 1u64 {
+                    let next = if delta < 0i64 { (s.active_section + n - 1u64) % n } else { (s.active_section + 1u64) % n }
+                    s.active_section = next
+                    s.content_selected = 0u64
+                }
+            }
+        }
+        .FocusFilter => {
+            s.active_pane = .Sidebar
+            s.active_input = .SidebarFilter
+            cmds.focus(ui.key("root").child("shell").child("body").child("sidebar").child("filter_row").child("filter_box"))
+        }
+        .FilterChanged { value } => {
+            s.sidebar_filter = move value
+            s.docset_selected = 0u64
+            s.content_selected = 0u64
+            s.bookmark_selected = 0u64
+        }
+        .ClearFilter => {
+            s.sidebar_filter = ""
+            s.active_input = .None
+            cmds.focus(ui.Id.none())
+        }
+
+        // --- Bookmarks ---
+        .ToggleBookmarkSelected => {
+            if s.sidebar_tab == .Bookmarks {
+                let vis = s.filtered_bookmark_indices()
+                if s.bookmark_selected < vis.len() {
+                    cmds.send(.PromptRemoveBookmark { index: vis[s.bookmark_selected] })
+                }
+                return
+            }
+            if s.active_docset is .Some(ds) {
+                let vis = s.filtered_content_indices()
+                let items = s.current_section_items()
+                if s.content_selected < vis.len() {
+                    let item = items[vis[s.content_selected]].clone()
+                    let path_only = strip_fragment(item.path)
+                    let key = BookmarkKey {
+                        library_type: ds.docset.library_type.clone()
+                        library_name: ds.docset.library_name.clone()
+                        docset_kind: ds.docset.kind.clone()
+                        document_path: move path_only
+                    }
+                    s.toggle_bookmark_key(move key)
+                }
+            }
+        }
+        .ToggleBookmarkCurrentDoc => {
+            if s.current_doc is .Some(doc) {
+                if !doc.bookmark.enabled {
+                    s.set_status(.Error, "Bookmark unavailable: ${doc.bookmark.error}", mut cmds)
+                    return
+                }
+                let key = BookmarkKey {
+                    library_type: doc.library_type.clone()
+                    library_name: doc.library_name.clone()
+                    docset_kind: doc.docset_kind.clone()
+                    document_path: doc.relative_path.clone()
+                }
+                let current = s.bookmarks.resolve(key, doc.bookmark.bookmarked)
+                s.queue_bookmark_write(move key, !current)
+            }
+        }
+        .PromptRemoveBookmark { index } => {
+            if index < s.bookmark_items.len() {
+                s.remove_bookmark_modal = .Some(s.bookmark_items[index].clone())
+            }
+        }
+        .ConfirmRemoveBookmark => {
+            let item_opt = std.mem.take(mut s.remove_bookmark_modal)
+            if move item_opt is .Some(item) {
+                let key = BookmarkKey {
+                    library_type: item.library_type
+                    library_name: item.library_name
+                    docset_kind: item.docset_kind
+                    document_path: item.document_path
+                }
+                if s.bookmarks.remove(key.clone()) is .Some(desired) {
+                    s.dispatch_bookmark_set(move key, desired)
+                }
+            }
+        }
+        .CancelRemoveBookmark => {
+            s.remove_bookmark_modal = .None
+        }
+
+        // --- Search ---
+        .OpenGlobalSearch => {
+            if s.search.open_with_scope(.Global) is .Some(cancel_id) {
+                s.enqueue_cancel(cancel_id)
+            }
+            s.active_input = .GlobalSearch
+            cmds.focus(ui.key("root").child("search_backdrop").child("search_modal").child("search_input"))
+        }
+        .OpenScopedSearch => {
+            let scope: SearchScope = match s.active_docset {
+                .Some(ds) => .Docset {
+                    scope: posh_blood.bridge.DocsetScope {
+                        library_type: ds.docset.library_type.clone()
+                        library_name: ds.docset.library_name.clone()
+                        version: ds.docset.version.clone()
+                        kind: ds.docset.kind.clone()
+                    }
+                    title: "${ds.docset.library_name} ${ds.docset.version}".trim()
+                }
+                .None => .Global
+            }
+            if s.search.open_with_scope(move scope) is .Some(cancel_id) {
+                s.enqueue_cancel(cancel_id)
+            }
+            s.active_input = .GlobalSearch
+            cmds.focus(ui.key("root").child("search_backdrop").child("search_modal").child("search_input"))
+        }
+        .CloseSearch => {
+            if s.search.close() is .Some(cancel_id) {
+                s.enqueue_cancel(cancel_id)
+            }
+            s.active_input = .None
+            cmds.focus(ui.Id.none())
+        }
+        .SearchQueryChanged { value } => {
+            s.active_input = .GlobalSearch
+            let (cancel_opt, gen) = s.search.set_query(value)
+            if cancel_opt is .Some(cid) { s.enqueue_cancel(cid) }
+            if !s.search.query.trim().is_empty() {
+                cmds.after(std.time.millis(SEARCH_DEBOUNCE_MS.to_i64()), .SearchDebounceFired { gen })
+            }
+        }
+        .SearchDebounceFired { gen } => {
+            if gen != s.search.debounce_gen || !s.search.open || s.search.query.trim().is_empty() {
+                return
+            }
+            let scope_opt: Option<posh_blood.bridge.DocsetScope> = match s.search.scope {
+                .Global => .None
+                .Docset { scope, .. } => .Some(scope.clone())
+            }
+            let params = std.json.encode(posh_blood.bridge.SearchQueryParams {
+                project_dir: s.project_dir.clone()
+                query: s.search.query.clone()
+                scope: move scope_opt
+                limit: MAX_SEARCH_RESULTS
+                offset: 0u64
+            })
+            let id = s.enqueue_request("search/query", .Some(move params), .SearchQuery)
+            let _ = s.search.begin_request(gen, id)
+        }
+        .SearchToggleScope => {
+            let next_scope: SearchScope = match s.search.scope {
+                .Global => match s.active_docset {
+                    .Some(ds) => .Docset {
+                        scope: posh_blood.bridge.DocsetScope {
+                            library_type: ds.docset.library_type.clone()
+                            library_name: ds.docset.library_name.clone()
+                            version: ds.docset.version.clone()
+                            kind: ds.docset.kind.clone()
+                        }
+                        title: "${ds.docset.library_name} ${ds.docset.version}".trim()
+                    }
+                    .None => .Global
+                }
+                .Docset { .. } => .Global
+            }
+            let q = s.search.query.clone()
+            if s.search.open_with_scope(move next_scope) is .Some(cid) {
+                s.enqueue_cancel(cid)
+            }
+            if !q.is_empty() {
+                cmds.send(.SearchQueryChanged { value: move q })
+            }
+        }
+        .SearchFocusResults => {
+            s.search.editing = false
+            s.active_input = .None
+            cmds.focus(ui.Id.none())
+        }
+        .SearchEditQuery => {
+            s.search.editing = true
+            s.active_input = .GlobalSearch
+            cmds.focus(ui.key("root").child("search_backdrop").child("search_modal").child("search_input"))
+        }
+        .SearchMove { delta } => {
+            s.search.move_selection(delta)
+        }
+        .SearchActivateSelected => {
+            cmds.send(.SearchOpenIndex { index: s.search.selected })
+        }
+        .SearchOpenIndex { index } => {
+            if index < s.search.results.len() {
+                let hit = s.search.results[index].clone()
+                let (path, frag) = split_fragment(hit.path)
+                if s.search.close() is .Some(cid) { s.enqueue_cancel(cid) }
+                s.active_input = .None
+                s.active_pane = .Reader
+                s.request_open_document(DocLocation {
+                    library_type: hit.library_type
+                    library_name: hit.library_name
+                    version: hit.version
+                    docset_kind: hit.docset_kind
+                    path: move path
+                    fragment: move frag
+                }, true)
+            }
+        }
+        .SearchBookmarkSelected => {
+            if s.search.selected < s.search.results.len() {
+                let hit = s.search.results[s.search.selected].clone()
+                let key = BookmarkKey {
+                    library_type: hit.library_type
+                    library_name: hit.library_name
+                    docset_kind: hit.docset_kind
+                    document_path: strip_fragment(hit.path)
+                }
+                s.toggle_bookmark_key(move key)
+            }
+        }
+
+        // --- Reader & navigation ---
+        .OpenDocumentItem { index } => {
+            if s.active_docset is .Some(ds) {
+                let items = s.current_section_items()
+                if index < items.len() {
+                    let item = items[index].clone()
+                    let (path, frag) = split_fragment(item.path)
+                    s.active_pane = .Reader
+                    s.request_open_document(DocLocation {
+                        library_type: ds.docset.library_type.clone()
+                        library_name: ds.docset.library_name.clone()
+                        version: ds.docset.version.clone()
+                        docset_kind: ds.docset.kind.clone()
+                        path: move path
+                        fragment: move frag
+                    }, true)
+                }
+            }
+        }
+        .OpenBookmarkItem { index } => {
+            if index < s.bookmark_items.len() {
+                let item = s.bookmark_items[index].clone()
+                if item.status == "missing_from_gemfile" {
+                    s.set_status(.Warn, "Cannot open bookmark: ${item.library_type} \"${item.library_name}\" is not in Gemfile.lock", mut cmds)
+                    return
+                }
+                if item.status == "error" {
+                    s.set_status(.Error, "Cannot open bookmark: ${item.error}", mut cmds)
+                    return
+                }
+                if item.status != "available" {
+                    s.set_status(.Warn, "Cannot open bookmark: docset \"${item.docset_kind}\" or page \"${item.document_path}\" is unavailable", mut cmds)
+                    return
+                }
+                s.active_pane = .Reader
+                s.request_open_document(DocLocation {
+                    library_type: item.library_type
+                    library_name: item.library_name
+                    version: item.version
+                    docset_kind: item.docset_kind
+                    path: item.document_path
+                    fragment: ""
+                }, true)
+            }
+        }
+        .GoBack => {
+            match s.history.go_back() {
+                .Some(prev) => s.request_open_document(move prev, false)
+                .None => {
+                    s.current_doc = .None
+                    s.parsed_doc = posh_blood.markdown.ParsedDocument.new()
+                    s.find.clear()
+                    s.selection = posh_blood.markdown.BlockSelection {}
+                    s.active_pane = .Sidebar
+                }
+            }
+        }
+        .GoForward => {
+            if s.history.go_forward() is .Some(next) {
+                s.request_open_document(move next, false)
+            }
+        }
+        .CollapseDocuments => {
+            s.history.clear()
+            s.current_doc = .None
+            s.parsed_doc = posh_blood.markdown.ParsedDocument.new()
+            s.find.clear()
+            s.selection = posh_blood.markdown.BlockSelection {}
+            s.active_pane = .Sidebar
+        }
+        .ReaderScroll { delta_y } => {
+            let next = s.reader_scroll_y + delta_y
+            s.reader_scroll_y = if next < 0.0 { 0.0 } else { next }
+        }
+        .JumpToHeading { index } => {
+            if s.current_doc is .Some(doc) {
+                if index < doc.headings.len() {
+                    let id = doc.headings[index].id.clone()
+                    s.active_heading = index
+                    s.scroll_to_anchor(id, mut cmds)
+                }
+            }
+        }
+        .ClickLink { destination } => {
+            if posh_blood.platform.is_safe_web_url(destination) {
+                s.effects.push(.OpenExternalUrl { url: destination.clone() })
+                s.set_status(.Success, "Opened $destination in browser", mut cmds)
+                return
+            }
+            if destination.starts_with("#") {
+                let frag = destination[1u64..destination.len()].clone()
+                s.scroll_to_anchor(frag, mut cmds)
+                return
+            }
+            if s.current_doc is .Some(doc) {
+                let params = std.json.encode(posh_blood.bridge.ResolveLinkParams {
+                    project_dir: s.project_dir.clone()
+                    library_type: doc.library_type.clone()
+                    library_name: doc.library_name.clone()
+                    version: doc.version.clone()
+                    kind: doc.docset_kind.clone()
+                    current_path: doc.relative_path.clone()
+                    destination: destination.clone()
+                })
+                let _ = s.enqueue_request("document/resolve_link", .Some(move params), .ResolveLink { destination: move destination })
+            }
+        }
+        .CopyRef => {
+            if s.current_doc is .Some(doc) {
+                s.effects.push(.CopyClipboard { text: doc.ref.clone(), success_message: "Copied ${doc.ref}" })
+            }
+        }
+        .CopyCodeBlock { block_index } => {
+            if block_index < s.parsed_doc.blocks.len() {
+                if s.parsed_doc.blocks[block_index].kind is .CodeBlock { raw, .. } {
+                    s.effects.push(.CopyClipboard { text: raw.clone(), success_message: "Code copied to clipboard" })
+                }
+            }
+        }
+        .SelectBlock { block_index, extend } => {
+            if extend && s.selection.active {
+                s.selection.focus_block = block_index
+            } else {
+                s.selection = posh_blood.markdown.BlockSelection {
+                    active: true
+                    anchor_block: block_index
+                    focus_block: block_index
+                }
+            }
+        }
+        .CopySelection => {
+            let text = posh_blood.markdown.extract_selected_text(s.parsed_doc, s.selection)
+            if !text.trim().is_empty() {
+                s.effects.push(.CopyClipboard { text: move text, success_message: "Selected text copied to clipboard" })
+            }
+        }
+        .ClearSelection => {
+            s.selection = posh_blood.markdown.BlockSelection {}
+        }
+
+        // --- In-document find ---
+        .OpenFind => {
+            if s.current_doc.is_none() { return }
+            s.selection = posh_blood.markdown.BlockSelection {}
+            s.find.active = true
+            s.active_input = .DocFind
+            s.status.clear()
+            cmds.focus(ui.key("root").child("shell").child("body").child("reader").child("find_bar").child("find_input"))
+        }
+        .FindQueryChanged { value } => {
+            s.find.perform(value, s.parsed_doc)
+            if s.find.current_block() is .Some(block_ix) {
+                s.scroll_to_block(block_ix)
+            }
+        }
+        .FindSubmit => {
+            s.find.active = false
+            s.active_input = .None
+            cmds.focus(ui.Id.none())
+            if s.find.current_block() is .Some(block_ix) {
+                s.scroll_to_block(block_ix)
+            }
+        }
+        .FindNext => {
+            if s.find.next_match() is .Some(block_ix) {
+                s.scroll_to_block(block_ix)
+            }
+        }
+        .FindPrev => {
+            if s.find.prev_match() is .Some(block_ix) {
+                s.scroll_to_block(block_ix)
+            }
+        }
+        .FindClear => {
+            s.find.clear()
+            s.active_input = .None
+            cmds.focus(ui.Id.none())
+        }
+
+        // --- Sync ---
+        .SyncPromptToggle => {
+            s.sync.prompt_yes_selected = !s.sync.prompt_yes_selected
+        }
+        .SyncPromptConfirm => {
+            if s.sync.prompt_yes_selected {
+                cmds.send(.StartSync)
+            } else {
+                s.sync.prompt_open = false
+            }
+        }
+        .SyncPromptDismiss => {
+            s.sync.prompt_open = false
+        }
+        .StartSync => {
+            if s.sync.syncing || s.project_dir.is_empty() { return }
+            s.sync.begin()
+            let params = std.json.encode(posh_blood.bridge.SyncStartParams { project_dir: s.project_dir.clone() })
+            let _ = s.enqueue_request("sync/start", .Some(move params), .SyncStart)
+        }
+        .CancelSync => {
+            if !s.sync.syncing || s.sync.canceling { return }
+            s.sync.request_cancel()
+            let sync_id = s.sync.sync_id ?? 0u64
+            s.dispatch_sync_cancel(sync_id)
+        }
+        .DismissSyncError => {
+            s.sync.dismiss_error()
+        }
+
+        // --- Status & quit ---
+        .StatusExpired { id } => {
+            s.status.clear_expired(id)
+        }
+        .RequestQuit => {
+            s.confirm_quit = true
+            s.active_input = .None
+        }
+        .ConfirmQuit => {
+            if s.sync.syncing && !s.sync.canceling {
+                s.sync.request_cancel()
+                let sync_id = s.sync.sync_id ?? 0u64
+                s.dispatch_sync_cancel(sync_id)
+            }
+            if s.bookmarks.request_quit() {
+                cmds.quit()
+            }
+        }
+        .CancelQuit => {
+            if !s.bookmarks.quitting {
+                s.confirm_quit = false
+            }
+        }
+    }
+}
+
+/// Applies one incoming bridge `WireEvent` (RPC response or streaming sync notification).
+pub fn AppState.apply_wire_event(mut s: AppState, move ev: posh_blood.bridge.WireEvent, mut cmds: ui.Cmds<Msg>) {
+    match move ev {
+        .ResponseOk { id, raw_result } => {
+            let kind_opt = s.pending_requests.remove(id)
+            if move kind_opt is .Some(kind) {
+                s.handle_response_ok(id, move kind, move raw_result, mut cmds)
+            }
+        }
+        .ResponseErr { id, code, message } => {
+            let kind_opt = s.pending_requests.remove(id)
+            if move kind_opt is .Some(kind) {
+                s.handle_response_err(id, move kind, code, move message, mut cmds)
+            }
+        }
+        .SyncProgress { progress } => {
+            let had_id = s.sync.sync_id.is_some()
+            let prog_id = progress.sync_id
+            s.sync.apply_progress(move progress)
+            if !had_id && s.sync.canceling && prog_id > 0u64 {
+                s.dispatch_sync_cancel(prog_id)
+            }
+        }
+        .SyncFinished { finished } => {
+            let (tone, msg) = s.sync.finish(finished, s.docsets.len())
+            s.set_status(tone, msg, mut cmds)
+            s.request_open_project(s.project_dir.clone())
+            s.request_bookmarks()
+        }
+        .ProtocolError { detail } => {
+            if s.sync.syncing {
+                s.sync.fail_with("Bridge protocol error during sync: $detail")
+            }
+            s.set_status(.Error, "Bridge protocol error: $detail", mut cmds)
+        }
+        .Disconnected { reason } => {
+            s.bridge_connected = false
+            s.bridge_error = reason.clone()
+            s.pending_requests = Map.new()
+            if s.sync.syncing {
+                s.sync.fail_with("POSH bridge disconnected during sync: $reason")
+            }
+            s.set_status(.Error, "POSH bridge disconnected: $reason", mut cmds)
+        }
+    }
+}
+
+priv fn AppState.handle_response_ok(mut s: AppState, id: u64, move kind: RequestKind, move raw: str, mut cmds: ui.Cmds<Msg>) {
+    match move kind {
+        .Hello => {
+            let hello = try { std.json.decode<posh_blood.bridge.HelloResult>(raw)? } catch { std.json.Bad { .. } => return }
+            s.posh_version = move hello.posh_version
+        }
+        .ProjectOpen => {
+            let res = try { std.json.decode<posh_blood.bridge.ProjectOpenResult>(raw)? } catch {
+                std.json.Bad { .. } => {
+                    s.set_status(.Error, "Failed to decode project/open response", mut cmds)
+                    return
+                }
+            }
+            s.project_load_error = ""
+            s.project_dir = res.project_dir.clone()
+            s.project_name = move res.project_name
+            s.ruby_version = move res.ruby_version
+            s.total_libraries = res.total_libraries
+            s.docsets = move res.docsets
+            s.git_libraries = move res.git_libraries
+            s.docset_selected = 0u64
+            if res.prompt_sync && !s.sync.attempted && !s.sync.syncing {
+                s.sync.prompt_open = true
+                s.sync.prompt_yes_selected = true
+            }
+            s.request_bookmarks()
+        }
+        .DocsetContents { .. } => {
+            let res = try { std.json.decode<posh_blood.bridge.DocsetContentsResult>(raw)? } catch {
+                std.json.Bad { .. } => {
+                    s.set_status(.Error, "Failed to decode docset/contents response", mut cmds)
+                    return
+                }
+            }
+            s.active_docset = .Some(move res)
+            s.active_section = 0u64
+            s.content_selected = 0u64
+        }
+        .SearchQuery => {
+            let res = try { std.json.decode<posh_blood.bridge.SearchQueryResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            let warn = res.warning.clone()
+            if s.search.apply_results(id, move res) && !warn.is_empty() {
+                s.set_status(.Warn, warn, mut cmds)
+            }
+        }
+        .DocumentOpen { push_history, loc } => {
+            let res = try { std.json.decode<posh_blood.bridge.DocumentOpenResult>(raw)? } catch {
+                std.json.Bad { .. } => {
+                    s.set_status(.Error, "Failed to decode document/open response", mut cmds)
+                    return
+                }
+            }
+            let should_push = push_history && match s.history.current() {
+                .Some(cur) => cur != loc
+                .None => true
+            }
+            if should_push {
+                s.history.push(DocLocation {
+                    library_type: res.library_type.clone()
+                    library_name: res.library_name.clone()
+                    version: res.version.clone()
+                    docset_kind: res.docset_kind.clone()
+                    path: res.relative_path.clone()
+                    fragment: res.fragment.clone()
+                })
+            }
+            let _ = move loc
+            s.images.reset_for_document()
+            s.parsed_doc = posh_blood.markdown.parse_document(res.markdown, res.targets.view_of(), res.images.view_of())
+            s.find.clear()
+            s.selection = posh_blood.markdown.BlockSelection {}
+            s.reader_scroll_y = 0.0
+            s.active_heading = 0u64
+
+            // Queue local image fetches for every validated docset image in the document
+            let img_i: u64 = 0u64
+            while img_i < res.images.len() {
+                let dest = res.images[img_i].destination.clone()
+                if s.images.mark_requested(dest) {
+                    let img_params = std.json.encode(posh_blood.bridge.ReadImageParams {
+                        project_dir: s.project_dir.clone()
+                        library_type: res.library_type.clone()
+                        library_name: res.library_name.clone()
+                        version: res.version.clone()
+                        kind: res.docset_kind.clone()
+                        current_path: res.relative_path.clone()
+                        destination: dest.clone()
+                    })
+                    let _ = s.enqueue_request("document/read_image", .Some(move img_params), .ReadImage { destination: move dest })
+                }
+                img_i += 1u64
+            }
+
+            let initial_frag = res.fragment.clone()
+            let bm_err = res.bookmark.error.clone()
+            s.current_doc = .Some(move res)
+            if !bm_err.is_empty() {
+                s.set_status(.Error, "Bookmark unavailable: $bm_err", mut cmds)
+            }
+            if !initial_frag.is_empty() {
+                s.scroll_to_anchor(initial_frag, mut cmds)
+            }
+        }
+        .ResolveLink { destination } => {
+            let res = try { std.json.decode<posh_blood.bridge.ResolveLinkResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            if res.kind == "external" && !res.url.is_empty() {
+                s.effects.push(.OpenExternalUrl { url: res.url.clone() })
+                s.set_status(.Success, "Opened ${res.url} in browser", mut cmds)
+            } else if res.kind == "same_document" {
+                s.scroll_to_anchor(res.fragment, mut cmds)
+            } else if res.kind == "document" {
+                if s.current_doc is .Some(doc) {
+                    s.request_open_document(DocLocation {
+                        library_type: doc.library_type.clone()
+                        library_name: doc.library_name.clone()
+                        version: doc.version.clone()
+                        docset_kind: doc.docset_kind.clone()
+                        path: move res.target_path
+                        fragment: move res.fragment
+                    }, true)
+                }
+            } else {
+                s.set_status(.Warn, "Unsupported link: $destination", mut cmds)
+            }
+        }
+        .ReadImage { destination } => {
+            let res = try { std.json.decode<posh_blood.bridge.ReadImageResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            if posh_blood.images.decode_base64_image(destination, res.data_base64) is .Some(decoded) {
+                s.images.enqueue_decoded(move decoded)
+            }
+        }
+        .BookmarksList => {
+            let res = try { std.json.decode<posh_blood.bridge.BookmarksListResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            s.bookmark_items = move res.items
+            s.bookmarks_loaded = true
+            if s.bookmark_selected >= s.bookmark_items.len() {
+                s.bookmark_selected = 0u64
+            }
+        }
+        .BookmarksSet { key, bookmarked } => {
+            match s.bookmarks.finish(move key, bookmarked, .None) {
+                .WriteNext { key: next_key, bookmarked: next_val } => {
+                    s.dispatch_bookmark_set(move next_key, next_val)
+                }
+                .Completed { message, is_error, should_quit } => {
+                    s.set_status(if is_error { .Error } else { .Success }, message, mut cmds)
+                    s.request_bookmarks()
+                    if should_quit { cmds.quit() }
+                }
+                .None => {}
+            }
+        }
+        .SyncStart => {
+            let res = try { std.json.decode<posh_blood.bridge.SyncStartResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            s.sync.set_sync_id(res.sync_id)
+            if s.sync.canceling {
+                s.dispatch_sync_cancel(res.sync_id)
+            }
+        }
+        .SyncCancel => {
+            let res = try { std.json.decode<posh_blood.bridge.SyncCancelResult>(raw)? } catch {
+                std.json.Bad { .. } => return
+            }
+            if !res.cancelled && s.sync.syncing && s.sync.sync_id.is_some() {
+                let (tone, msg) = s.sync.finish_canceled()
+                s.set_status(tone, msg, mut cmds)
+                s.request_open_project(s.project_dir.clone())
+                s.request_bookmarks()
+            }
+        }
+    }
+}
+
+priv fn AppState.handle_response_err(mut s: AppState, id: u64, move kind: RequestKind, code: i32, move message: str, mut cmds: ui.Cmds<Msg>) {
+    if code == posh_blood.bridge.CODE_REQUEST_CANCELED {
+        return
+    }
+    match move kind {
+        .ProjectOpen => {
+            s.project_load_error = message.clone()
+            s.set_status(.Error, "Error loading project: $message", mut cmds)
+        }
+        .SearchQuery => {
+            if s.search.apply_error(id, message) {
+                s.set_status(.Error, "Search error: $message", mut cmds)
+            }
+        }
+        .BookmarksSet { key, bookmarked } => {
+            match s.bookmarks.finish(move key, bookmarked, .Some(move message)) {
+                .Completed { message: m, should_quit, .. } => {
+                    s.set_status(.Error, m, mut cmds)
+                    if should_quit { cmds.quit() }
+                }
+                _ => {}
+            }
+        }
+        .SyncStart => {
+            s.sync.fail_with(message)
+            s.set_status(.Error, "Sync failed: $message", mut cmds)
+        }
+        .SyncCancel => {
+            if s.sync.syncing {
+                let _ = s.sync.finish_canceled()
+            }
+            s.set_status(.Error, "Cancel sync failed: $message", mut cmds)
+        }
+        .ReadImage { .. } => {}
+        _ => {
+            s.set_status(.Error, "Error: $message", mut cmds)
+        }
+    }
+}
+
+priv fn AppState.dispatch_sync_cancel(mut s: AppState, sync_id: u64) {
+    let params = std.json.encode(posh_blood.bridge.SyncCancelParams { sync_id })
+    let _ = s.enqueue_request("sync/cancel", .Some(move params), .SyncCancel)
+}
+
+priv fn AppState.toggle_bookmark_key(mut s: AppState, move key: BookmarkKey) {
+    let currently_bookmarked = s.is_key_in_bookmarks(key)
+    let resolved = s.bookmarks.resolve(key, currently_bookmarked)
+    s.queue_bookmark_write(move key, !resolved)
+}
+
+priv fn AppState.is_key_in_bookmarks(s: AppState, key: BookmarkKey) -> bool {
+    let i: u64 = 0u64
+    while i < s.bookmark_items.len() {
+        let item = s.bookmark_items[i]
+        if item.library_type == key.library_type
+            && item.library_name == key.library_name
+            && item.docset_kind == key.docset_kind
+            && item.document_path == key.document_path {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+priv fn AppState.queue_bookmark_write(mut s: AppState, move key: BookmarkKey, desired: bool) {
+    if s.bookmarks.queue(key.clone(), desired) is .Some(val) {
+        s.dispatch_bookmark_set(move key, val)
+    }
+}
+
+priv fn AppState.dispatch_bookmark_set(mut s: AppState, move key: BookmarkKey, bookmarked: bool) {
+    let params = std.json.encode(posh_blood.bridge.BookmarksSetParams {
+        project_dir: s.project_dir.clone()
+        library_type: key.library_type.clone()
+        library_name: key.library_name.clone()
+        docset_kind: key.docset_kind.clone()
+        document_path: key.document_path.clone()
+        bookmarked
+    })
+    let _ = s.enqueue_request("bookmarks/set", .Some(move params), .BookmarksSet { key: move key, bookmarked })
+}
+
+priv fn AppState.scroll_to_anchor(mut s: AppState, fragment: str, mut cmds: ui.Cmds<Msg>) {
+    if fragment.is_empty() {
+        s.reader_scroll_y = 0.0
+        s.active_heading = 0u64
+        return
+    }
+    match s.parsed_doc.resolve_anchor(fragment) {
+        .Some((block_ix, heading_opt)) => {
+            if heading_opt is .Some(h_ix) { s.active_heading = h_ix }
+            s.scroll_to_block(block_ix)
+        }
+        .None => {
+            s.set_status(.Error, "Anchor not found: #$fragment", mut cmds)
+        }
+    }
+}
+
+priv fn AppState.scroll_to_block(mut s: AppState, target_block: u64) {
+    let y: f32 = 0.0
+    let i: u64 = 0u64
+    while i < target_block && i < s.parsed_doc.blocks.len() {
+        y += posh_blood.markdown.estimate_block_height(s.parsed_doc.blocks[i], s.reader_viewport_w)
+        i += 1u64
+    }
+    s.reader_scroll_y = y
+}
+
+priv fn split_fragment(path: str) -> (str, str) {
+    let idx = try { path.find("#")? } catch { NotFound {} => return (path.clone(), "") }
+    (path[0u64..idx].clone(), path[idx + 1u64..path.len()].clone())
+}
+
+priv fn strip_fragment(path: str) -> str {
+    let (doc_path, _frag) = split_fragment(path)
+    move doc_path
+}
+
+priv fn step_index(current: u64, delta: i64, len: u64) -> u64 {
+    if len == 0u64 { return 0u64 }
+    if delta < 0i64 {
+        let step = (-delta).to_u64()
+        if step >= current { 0u64 } else { current - step }
+    } else {
+        let next = current + delta.to_u64()
+        if next >= len { len - 1u64 } else { next }
+    }
+}
+
+priv fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}

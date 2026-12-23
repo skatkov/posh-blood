@@ -1,0 +1,65 @@
+/// Collapsible right-hand Document Outline tree mirroring `posh/tui/viewer_tree.go`.
+namespace posh_blood.ui
+
+pub fn draw_outline(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let doc = match s.current_doc {
+        .Some(d) => d
+        .None => return
+    }
+    if !s.outline_visible || !doc.has_outline {
+        return
+    }
+    let ui_theme = s.theme.to_ui_theme()
+    let border_col = if s.active_pane == .Outline { p.accent } else { p.border }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(border_col)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+        clip_children: true
+    })
+    let row_normal = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 4.0)
+        radius: 5.0
+        hover_bg: .Some(p.surface_alt)
+    })
+    let row_active = v.style(ui.Style {
+        bg: .Some(p.selection_bg)
+        pad: ui.Insets.xy(6.0, 4.0)
+        radius: 5.0
+    })
+    let link_st = v.style(ui.Style { color: .Some(p.link), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+    let active_st = v.style(ui.Style { color: .Some(p.accent), font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD) })
+    let root_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD) })
+
+    v.col("outline", ui.Box { w: .Fixed { pt: s.outline_width }, h: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+        v.row("out_head", ui.Box { h: .Hug, align: .Center }) { mut v =>
+            v.text("out_title", "Outline", v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+            v.space()
+            icon_button(mut v, "out_close", .Close, "", p, .Ghost, false, .ToggleOutline)
+        }
+        ui.kit.divider_h(mut v, "out_div", ui_theme)
+        v.scroll("out_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in 0..doc.headings.len() {
+                let h = doc.headings[i]
+                let is_active = i == s.active_heading
+                let indent_pt = h.depth.to_f32() * 12.0
+                v.row_ix(i, ui.Box {
+                    h: .Hug
+                    gap: 6.0
+                    align: .Center
+                    pad: ui.Insets { left: indent_pt, top: 0.0, right: 0.0, bottom: 0.0, specified: true }
+                    style: if is_active { row_active } else { row_normal }
+                }) { mut v =>
+                    v.on_click(.JumpToHeading { index: i })
+                    if h.depth > 0u64 {
+                        draw_icon(mut v, "br", .ChevronRight, 10.0, if is_active { p.accent } else { p.fg_subtle }, false)
+                    }
+                    let txt_st = if h.depth == 0u64 { root_st } else if is_active { active_st } else { link_st }
+                    v.text("lbl", h.title, txt_st)
+                }
+            }
+        }
+    }
+}

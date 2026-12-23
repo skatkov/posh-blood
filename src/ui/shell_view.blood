@@ -1,0 +1,173 @@
+/// Top-level multi-pane desktop workspace: toolbar, resizable split panes, status bar, overlays.
+namespace posh_blood.ui
+
+pub fn draw_workspace(s: posh_blood.state.AppState, mut v: ui.View<posh_blood.state.Msg>) {
+    let p = palette_for(s.theme)
+    let ui_theme = s.theme.to_ui_theme()
+
+    bind_shortcuts(s, mut v)
+
+    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }) { mut v =>
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            draw_toolbar(s, p, ui_theme, mut v)
+
+            // Main 3-pane workspace with draggable splitters
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }) { mut v =>
+                draw_sidebar(s, p, mut v)
+
+                // Draggable left splitter (sidebar width)
+                let split_st = v.style(ui.Style {
+                    bg: .Some(p.border)
+                    hover_bg: .Some(p.accent)
+                    radius: 2.0
+                })
+                v.col("split_left", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: split_st }) { mut _v => }
+                v.on_drag { ev =>
+                    match ev.kind {
+                        .Move => .Some(.ResizeSidebar { width: ev.x - 10.0 })
+                        _ => .None
+                    }
+                }
+
+                draw_reader(s, p, mut v)
+
+                let show_outline = match s.current_doc {
+                    .Some(doc) => s.outline_visible && doc.has_outline
+                    .None => false
+                }
+                if show_outline {
+                    v.col("split_right", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: split_st }) { mut _v => }
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            .Move => .Some(.ResizeOutline { width: s.outline_width - ev.dx })
+                            _ => .None
+                        }
+                    }
+                    draw_outline(s, p, mut v)
+                }
+            }
+
+            draw_status_bar(s, p, mut v)
+        }
+
+        // Modal overlays above workspace
+        draw_search_modal(s, p, mut v)
+        draw_modals(s, p, mut v)
+    }
+}
+
+priv fn draw_toolbar(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let title_badge_st = v.style(ui.Style {
+        bg: .Some(p.title_bg)
+        color: .Some(p.title_fg)
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 4.0)
+        font: ui.Font.sized(13.0, ui.FACE_BOLD)
+    })
+
+    let mod_k = mod_label()
+    v.row("toolbar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: bar_st }) { mut v =>
+        v.text("brand", "POSH", title_badge_st)
+
+        let proj_lbl = if s.project_name.is_empty() { "Open Project..." } else { s.project_name.clone() }
+        icon_button(mut v, "project_btn", .Folder, proj_lbl, p, .Default, false, .OpenProjectPicker)
+
+        if !s.ruby_version.is_empty() {
+            v.text("ruby_ver", "Ruby ${s.ruby_version}", v.style(ui.Style {
+                bg: .Some(p.info_bg)
+                color: .Some(p.accent)
+                border: .Some(p.border)
+                border_w: 1.0
+                radius: 5.0
+                pad: ui.Insets.xy(7.0, 3.0)
+                font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+            }))
+        }
+
+        v.space()
+
+        icon_button(mut v, "search_btn", .Search, "Search (${mod_k}+K)", p, .Default, false, .OpenGlobalSearch)
+
+        let sync_icon: Icon = if s.sync.syncing { .Spinner } else { .Refresh }
+        let sync_lbl = if s.sync.canceling { "Canceling..." } else if s.sync.syncing { "Syncing..." } else { "Sync" }
+        icon_button(mut v, "sync_btn", sync_icon, sync_lbl, p, .Default, false, .StartSync)
+
+        let theme_icon: Icon = if s.theme == .Dark { .Sun } else { .Moon }
+        icon_button(mut v, "theme_btn", theme_icon, s.theme.label(), p, .Ghost, false, .ToggleTheme)
+    }
+}
+
+priv fn draw_status_bar(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+
+    v.row("status_bar", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: bar_st }) { mut v =>
+        if !s.status.is_empty() {
+            let (bg, fg) = match s.status.tone {
+                .Success => (p.success_bg, p.success)
+                .Warn => (p.warn_bg, p.warn)
+                .Error => (p.error_bg, p.error)
+                .Info => (p.info_bg, p.info)
+            }
+            v.text("st_badge", s.status.badge(), v.style(ui.Style {
+                bg: .Some(bg)
+                color: .Some(fg)
+                radius: 4.0
+                pad: ui.Insets.xy(6.0, 2.0)
+                font: ui.Font.sized(11.0, ui.FACE_BOLD)
+            }))
+            v.text("st_msg", s.status.message, v.style(ui.Style {
+                color: .Some(p.fg)
+                font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+            }))
+        } else {
+            let help = contextual_help(s)
+            v.text("help", help, v.style(ui.Style {
+                color: .Some(p.fg_muted)
+                font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+            }))
+        }
+        v.space()
+        if !s.posh_version.is_empty() {
+            v.text("ver", "posh ${s.posh_version}", v.style(ui.Style {
+                color: .Some(p.fg_subtle)
+                font: ui.Font.sized(11.0, ui.FACE_TABULAR_MONO)
+            }))
+        }
+    }
+}
+
+priv fn contextual_help(s: posh_blood.state.AppState) -> str {
+    let mod_k = mod_label()
+    if s.current_doc.is_some() && s.active_pane == .Reader {
+        if !s.find.query.is_empty() {
+            return "${s.find.status_text()} | n/N next/prev | / find | Esc clear"
+        }
+        return "j/k scroll | / find | b bookmark | Tab outline | Backspace back | ${mod_k}+K search | q quit"
+    }
+    if s.sidebar_tab == .Bookmarks {
+        return "j/k move | Enter open | f filter | x/b remove | Tab docsets | ${mod_k}+K search | q quit"
+    }
+    if s.active_docset.is_some() {
+        return "j/k move | Enter open | Tab sections | f filter | / scoped search | b bookmark | Esc back"
+    }
+    "j/k move | Enter open | f filter | / search | Tab bookmarks | ${mod_k}+R sync | ${mod_k}+O project | q quit"
+}

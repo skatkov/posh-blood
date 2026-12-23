@@ -1,0 +1,89 @@
+namespace posh_blood.markdown
+
+test "ruby syntax lexer classifies keywords, methods, symbols, ivars, constants, strings, and comments" {
+    let spans: Vec<syntax.Span> = []
+    lex_ruby_line("def find_by(name:, @id) # lookup", mut spans)
+    let has_kw = false
+    let has_fn = false
+    let has_sym = false
+    let has_ivar = false
+    let has_comment = false
+    let i: u64 = 0u64
+    while i < spans.len() {
+        let sp = spans[i]
+        if sp.tone == .Keyword { has_kw = true }
+        if sp.tone == .Function { has_fn = true }
+        if sp.tone == .Constant { has_sym = true }
+        if sp.tone == .Property { has_ivar = true }
+        if sp.tone == .Comment { has_comment = true }
+        i += 1u64
+    }
+    assert has_kw && has_fn && has_sym && has_ivar && has_comment
+
+    let spans2: Vec<syntax.Span> = []
+    lex_ruby_line("ActiveRecord::Base.where(:active => true, count: 42, msg: \"hi\")", mut spans2)
+    let has_type = false
+    let has_num = false
+    let has_str = false
+    let j: u64 = 0u64
+    while j < spans2.len() {
+        if spans2[j].tone == .Type { has_type = true }
+        if spans2[j].tone == .Number { has_num = true }
+        if spans2[j].tone == .StringLit { has_str = true }
+        j += 1u64
+    }
+    assert has_type && has_num && has_str
+}
+
+test "parse_document parses GFM blocks, links, Ruby code, tables, images, and bridge anchors" {
+    let src = """
+# ActiveRecord::Base
+
+Use [where](QueryMethods.md#where) with `sql` and **bold**.
+
+```ruby
+class User < ApplicationRecord
+  validates :email, presence: true
+end
+```
+
+| Key | Value |
+| --- | --- |
+| adapter | sqlite3 |
+
+![ERD](images/erd.png)
+
+## Class Methods
+"""
+    let targets = [
+        posh_blood.bridge.DocumentTarget { ids: ["activerecord-base"], source_line: 0u64, heading_index: 0i64 },
+        posh_blood.bridge.DocumentTarget { ids: ["class-methods", "method-c-find"], source_line: 16u64, heading_index: 1i64 },
+    ]
+    let images = [
+        posh_blood.bridge.DocumentImageInfo { destination: "images/erd.png", width: 800u64, height: 400u64 },
+    ]
+    let doc = parse_document(src, targets, images)
+    assert doc.blocks.len() >= 5u64
+    assert doc.resolve_anchor("activerecord-base") is .Some(_)
+    assert doc.resolve_anchor("method-c-find") is .Some(_)
+    assert doc.resolve_anchor("METHOD-C-FIND") is .Some(_)
+    assert doc.resolve_anchor("missing") is .None
+}
+
+test "in-document find cycles matches and block selection extracts text" {
+    let doc = parse_document("# Title\n\nFirst Ruby paragraph.\n\nSecond ruby paragraph.\n", [], [])
+    let f = DocumentFind.new()
+    f.perform("ruby", doc)
+    assert f.match_blocks.len() == 2u64
+    assert f.status_text() == "\"ruby\": 1/2 matching blocks"
+    let next = f.next_match()
+    assert next == .Some(2u64)
+    assert f.status_text() == "\"ruby\": 2/2 matching blocks"
+    let prev = f.prev_match()
+    assert prev == .Some(1u64)
+
+    let sel = BlockSelection { active: true, anchor_block: 2u64, focus_block: 1u64 }
+    let copied = extract_selected_text(doc, sel)
+    assert copied.contains("First Ruby paragraph.")
+    assert copied.contains("Second ruby paragraph.")
+}

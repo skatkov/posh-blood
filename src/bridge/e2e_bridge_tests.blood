@@ -1,0 +1,134 @@
+/// Live end-to-end integration test spawning the real Go `posh bridge` binary over stdio NDJSON.
+namespace posh_blood.bridge
+
+priv fn wait_for_response(mut cli: LiveClient, target_id: u64) -> Option<WireEvent> {
+    let attempts: u64 = 0u64
+    while attempts < 50u64 {
+        let evs: Vec<WireEvent> = []
+        cli.poll_events(100_000_000u64, mut evs)
+        let i: u64 = 0u64
+        while i < evs.len() {
+            match evs[i].clone() {
+                .ResponseOk { id, .. } if id == target_id => return .Some(evs[i].clone())
+                .ResponseErr { id, .. } if id == target_id => return .Some(evs[i].clone())
+                _ => {}
+            }
+            i += 1u64
+        }
+        attempts += 1u64
+    }
+    .None
+}
+
+test "live e2e round-trip against compiled posh bridge binary" {
+    provide { std.sys.Host } {
+        let bin_opt = resolve_posh_binary(.None)
+        let posh_bin = match move bin_opt {
+            .Some(p) => move p
+            .None => return
+        }
+
+        // Create an isolated temporary Ruby project with Gemfile.lock
+        let tmp = std.r#test.TempDir.with_prefix("posh-blood-e2e")?
+        defer {
+            let cleaned = try { tmp.close()?; true } catch { std.sys.IoError { .. } => false }
+            assert cleaned
+        }
+        let gemfile_lock = std.path.join(tmp.path(), "Gemfile.lock")
+        let lock_contents = "GEM\n  remote: https://rubygems.org/\n  specs:\n    rack (3.1.8)\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n  rack\n\nRUBY VERSION\n   ruby 3.4.2p28\n"
+        let lock_vec = Vec.with_capacity<u8>(lock_contents.len())
+        for i in 0..lock_contents.len() { lock_vec.push(lock_contents.byte(i)) }
+        std.sys.Fs.write(gemfile_lock, lock_vec)?
+
+        let cli = LiveClient.spawn(posh_bin, .None)?
+        defer cli.close()
+
+        // 0. Non-blocking poll (0 ns timeout) while idle must NOT disconnect the bridge
+        let idle_evs: Vec<WireEvent> = []
+        cli.poll_events(0u64, mut idle_evs)
+        assert cli.is_connected()
+        assert idle_evs.len() == 0u64
+
+        // 1. bridge/hello handshake
+        cli.send_request(1u64, "bridge/hello", .None)?
+        let hello_ev = wait_for_response(mut cli, 1u64)
+        match move hello_ev {
+            .Some(.ResponseOk { raw_result, .. }) => {
+                let hello = std.json.decode<HelloResult>(raw_result)?
+                assert hello.protocol_version == PROTOCOL_VERSION
+                assert hello.capabilities.sync
+                assert hello.capabilities.images
+                assert hello.capabilities.bookmarks
+                assert hello.capabilities.cancel
+            }
+            _ => assert false
+        }
+
+        // 2. project/open reads Gemfile.lock and returns metadata + prompt_sync
+        let open_params = std.json.encode(ProjectOpenParams { path: tmp.path() })
+        cli.send_request(2u64, "project/open", .Some(move open_params))?
+        let open_ev = wait_for_response(mut cli, 2u64)
+        match move open_ev {
+            .Some(.ResponseOk { raw_result, .. }) => {
+                let proj = std.json.decode<ProjectOpenResult>(raw_result)?
+                assert proj.ruby_version == "3.4.2"
+                assert proj.total_libraries == 2u64
+            }
+            _ => assert false
+        }
+
+        // 3. Unknown method returns JSON-RPC -32601 Method Not Found
+        cli.send_request(3u64, "does/not_exist", .None)?
+        let err_ev = wait_for_response(mut cli, 3u64)
+        match move err_ev {
+            .Some(.ResponseErr { code, .. }) => {
+                assert code == CODE_METHOD_NOT_FOUND
+            }
+            _ => assert false
+        }
+
+        // 4. bookmarks/set + bookmarks/list persistence round-trip
+        let set_params = std.json.encode(BookmarksSetParams {
+            project_dir: tmp.path()
+            library_type: "gem"
+            library_name: "rack"
+            docset_kind: "api"
+            document_path: "Rack.md"
+            bookmarked: true
+        })
+        cli.send_request(4u64, "bookmarks/set", .Some(move set_params))?
+        let set_ev = wait_for_response(mut cli, 4u64)
+        match move set_ev {
+            .Some(.ResponseOk { raw_result, .. }) => {
+                let res = std.json.decode<BookmarksSetResult>(raw_result)?
+                assert res.bookmarked
+            }
+            _ => assert false
+        }
+
+        let list_params = std.json.encode(BookmarksListParams { project_dir: tmp.path() })
+        cli.send_request(5u64, "bookmarks/list", .Some(move list_params))?
+        let list_ev = wait_for_response(mut cli, 5u64)
+        match move list_ev {
+            .Some(.ResponseOk { raw_result, .. }) => {
+                let res = std.json.decode<BookmarksListResult>(raw_result)?
+                assert res.items.len() >= 1u64
+                assert res.items[0u64].library_name == "rack"
+                assert res.items[0u64].document_path == "Rack.md"
+            }
+            _ => assert false
+        }
+
+        // Clean up bookmark so user's posh bookmarks DB stays spotless
+        let unset_params = std.json.encode(BookmarksSetParams {
+            project_dir: tmp.path()
+            library_type: "gem"
+            library_name: "rack"
+            docset_kind: "api"
+            document_path: "Rack.md"
+            bookmarked: false
+        })
+        cli.send_request(6u64, "bookmarks/set", .Some(move unset_params))?
+        let _ = wait_for_response(mut cli, 6u64)
+    }
+}

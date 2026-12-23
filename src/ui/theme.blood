@@ -1,0 +1,177 @@
+/// POSH Nord Dark and Light palettes and typography styles for `pkg/ui`.
+namespace posh_blood.ui
+
+@derive(Copy, Eq, Show)
+pub enum ThemeMode {
+    Dark
+    Light
+}
+
+pub fn ThemeMode.toggle(m: ThemeMode) -> ThemeMode {
+    match m {
+        .Dark => .Light
+        .Light => .Dark
+    }
+}
+
+pub fn ThemeMode.to_ui_theme(m: ThemeMode) -> ui.tokens.Theme {
+    match m {
+        .Dark => .Dark
+        .Light => .Light
+    }
+}
+
+pub fn ThemeMode.label(m: ThemeMode) -> str {
+    match m {
+        .Dark => "Nord"
+        .Light => "Light"
+    }
+}
+
+/// POSH semantic color palette faithfully adapted from `posh/tui/palette.go` (Charmtone).
+pub struct Palette {
+    pub bg: ui.Color
+    pub surface: ui.Color
+    pub surface_alt: ui.Color
+    pub border: ui.Color
+    pub fg: ui.Color
+    pub fg_muted: ui.Color
+    pub fg_subtle: ui.Color
+    pub accent: ui.Color
+    pub secondary: ui.Color
+    pub link: ui.Color
+    pub selection_bg: ui.Color
+    pub selection_fg: ui.Color
+    pub title_bg: ui.Color
+    pub title_fg: ui.Color
+    pub success: ui.Color
+    pub success_bg: ui.Color
+    pub warn: ui.Color
+    pub warn_bg: ui.Color
+    pub error: ui.Color
+    pub error_bg: ui.Color
+    pub info: ui.Color
+    pub info_bg: ui.Color
+    pub code_bg: ui.Color
+    pub code_border: ui.Color
+    pub find_bg: ui.Color
+    pub find_current_bg: ui.Color
+    pub syn_keyword: ui.Color
+    pub syn_string: ui.Color
+    pub syn_comment: ui.Color
+    pub syn_number: ui.Color
+    pub syn_type: ui.Color
+    pub syn_function: ui.Color
+    pub syn_constant: ui.Color
+    pub syn_property: ui.Color
+    pub syn_operator: ui.Color
+}
+
+pub fn palette_for(mode: ThemeMode) -> Palette {
+    match mode {
+        .Dark => dark_palette()
+        .Light => light_palette()
+    }
+}
+
+/// Official Nord Polar Night / Snow Storm / Frost / Aurora dark theme.
+pub fn dark_palette() -> Palette {
+    Palette {
+        bg: ui.Color.srgb(46u8, 52u8, 64u8, 1.0)             // nord0 #2E3440
+        surface: ui.Color.srgb(59u8, 66u8, 82u8, 1.0)        // nord1 #3B4252
+        surface_alt: ui.Color.srgb(67u8, 76u8, 94u8, 1.0)    // nord2 #434C5E
+        border: ui.Color.srgb(76u8, 86u8, 106u8, 1.0)        // nord3 #4C566A
+        fg: ui.Color.srgb(236u8, 239u8, 244u8, 1.0)          // nord6 #ECEFF4
+        fg_muted: ui.Color.srgb(174u8, 183u8, 199u8, 1.0)    // soft Snow Storm
+        fg_subtle: ui.Color.srgb(126u8, 138u8, 159u8, 1.0)   // brightened nord3
+        accent: ui.Color.srgb(136u8, 192u8, 208u8, 1.0)      // nord8 #88C0D0
+        secondary: ui.Color.srgb(129u8, 161u8, 193u8, 1.0)   // nord9 #81A1C1
+        link: ui.Color.srgb(143u8, 188u8, 187u8, 1.0)        // nord7 #8FBCBB
+        selection_bg: ui.Color.srgb(136u8, 192u8, 208u8, 0.20)
+        selection_fg: ui.Color.srgb(236u8, 239u8, 244u8, 1.0)
+        title_bg: ui.Color.srgb(94u8, 129u8, 172u8, 1.0)     // nord10 #5E81AC
+        title_fg: ui.Color.srgb(236u8, 239u8, 244u8, 1.0)    // nord6 #ECEFF4
+        success: ui.Color.srgb(163u8, 190u8, 140u8, 1.0)     // nord14 #A3BE8C
+        success_bg: ui.Color.srgb(47u8, 62u8, 55u8, 1.0)
+        warn: ui.Color.srgb(235u8, 203u8, 139u8, 1.0)        // nord13 #EBCB8B
+        warn_bg: ui.Color.srgb(70u8, 62u8, 49u8, 1.0)
+        error: ui.Color.srgb(191u8, 97u8, 106u8, 1.0)        // nord11 #BF616A
+        error_bg: ui.Color.srgb(74u8, 46u8, 54u8, 1.0)
+        info: ui.Color.srgb(136u8, 192u8, 208u8, 1.0)        // nord8 #88C0D0
+        info_bg: ui.Color.srgb(46u8, 61u8, 76u8, 1.0)
+        code_bg: ui.Color.srgb(36u8, 41u8, 51u8, 1.0)        // deep Polar Night
+        code_border: ui.Color.srgb(67u8, 76u8, 94u8, 1.0)    // nord2 #434C5E
+        find_bg: ui.Color.srgb(94u8, 129u8, 172u8, 0.28)
+        find_current_bg: ui.Color.srgb(235u8, 203u8, 139u8, 0.28)
+        syn_keyword: ui.Color.srgb(129u8, 161u8, 193u8, 1.0)  // nord9 #81A1C1
+        syn_string: ui.Color.srgb(163u8, 190u8, 140u8, 1.0)   // nord14 #A3BE8C
+        syn_comment: ui.Color.srgb(112u8, 125u8, 148u8, 1.0)  // readable nord3
+        syn_number: ui.Color.srgb(180u8, 142u8, 173u8, 1.0)   // nord15 #B48EAD
+        syn_type: ui.Color.srgb(143u8, 188u8, 187u8, 1.0)     // nord7 #8FBCBB
+        syn_function: ui.Color.srgb(136u8, 192u8, 208u8, 1.0) // nord8 #88C0D0
+        syn_constant: ui.Color.srgb(235u8, 203u8, 139u8, 1.0) // nord13 #EBCB8B
+        syn_property: ui.Color.srgb(208u8, 135u8, 112u8, 1.0) // nord12 #D08770
+        syn_operator: ui.Color.srgb(129u8, 161u8, 193u8, 1.0) // nord9 #81A1C1
+    }
+}
+
+pub fn light_palette() -> Palette {
+    Palette {
+        bg: ui.Color.srgb(248u8, 248u8, 252u8, 1.0)
+        surface: ui.Color.srgb(239u8, 239u8, 246u8, 1.0)
+        surface_alt: ui.Color.srgb(228u8, 228u8, 238u8, 1.0)
+        border: ui.Color.srgb(204u8, 204u8, 218u8, 1.0)
+        fg: ui.Color.srgb(30u8, 28u8, 38u8, 1.0)
+        fg_muted: ui.Color.srgb(94u8, 92u8, 112u8, 1.0)
+        fg_subtle: ui.Color.srgb(132u8, 130u8, 148u8, 1.0)
+        accent: ui.Color.srgb(107u8, 80u8, 255u8, 1.0)
+        secondary: ui.Color.srgb(113u8, 52u8, 221u8, 1.0)
+        link: ui.Color.srgb(88u8, 60u8, 214u8, 1.0)
+        selection_bg: ui.Color.srgb(107u8, 80u8, 255u8, 0.16)
+        selection_fg: ui.Color.srgb(30u8, 20u8, 70u8, 1.0)
+        title_bg: ui.Color.srgb(107u8, 80u8, 255u8, 1.0)
+        title_fg: ui.Color.srgb(255u8, 250u8, 216u8, 1.0)
+        success: ui.Color.srgb(18u8, 136u8, 92u8, 1.0)
+        success_bg: ui.Color.srgb(218u8, 245u8, 234u8, 1.0)
+        warn: ui.Color.srgb(164u8, 108u8, 0u8, 1.0)
+        warn_bg: ui.Color.srgb(255u8, 243u8, 208u8, 1.0)
+        error: ui.Color.srgb(214u8, 42u8, 88u8, 1.0)
+        error_bg: ui.Color.srgb(254u8, 224u8, 232u8, 1.0)
+        info: ui.Color.srgb(20u8, 110u8, 204u8, 1.0)
+        info_bg: ui.Color.srgb(220u8, 238u8, 254u8, 1.0)
+        code_bg: ui.Color.srgb(242u8, 242u8, 248u8, 1.0)
+        code_border: ui.Color.srgb(212u8, 212u8, 226u8, 1.0)
+        find_bg: ui.Color.srgb(20u8, 110u8, 204u8, 0.16)
+        find_current_bg: ui.Color.srgb(18u8, 136u8, 92u8, 0.24)
+        syn_keyword: ui.Color.srgb(166u8, 38u8, 164u8, 1.0)
+        syn_string: ui.Color.srgb(40u8, 132u8, 66u8, 1.0)
+        syn_comment: ui.Color.srgb(132u8, 132u8, 150u8, 1.0)
+        syn_number: ui.Color.srgb(180u8, 94u8, 12u8, 1.0)
+        syn_type: ui.Color.srgb(12u8, 118u8, 146u8, 1.0)
+        syn_function: ui.Color.srgb(44u8, 96u8, 212u8, 1.0)
+        syn_constant: ui.Color.srgb(170u8, 86u8, 0u8, 1.0)
+        syn_property: ui.Color.srgb(120u8, 60u8, 198u8, 1.0)
+        syn_operator: ui.Color.srgb(12u8, 122u8, 126u8, 1.0)
+    }
+}
+
+pub fn syntax_tone_color(p: Palette, tone: syntax.Tone) -> ui.Color {
+    match tone {
+        .Keyword => p.syn_keyword
+        .StringLit => p.syn_string
+        .Comment => p.syn_comment
+        .Number => p.syn_number
+        .Type => p.syn_type
+        .Function => p.syn_function
+        .Constant => p.syn_constant
+        .Property => p.syn_property
+        .Parameter => p.syn_property
+        .Variable => p.syn_property
+        .Operator => p.syn_operator
+        .Punctuation => p.fg_muted
+        .Addition => p.success
+        .Deletion => p.error
+        .Info => p.info
+        _ => p.fg
+    }
+}

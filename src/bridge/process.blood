@@ -1,0 +1,172 @@
+/// Live child-process bridge client over `posh bridge` stdio pipes.
+namespace posh_blood.bridge
+
+/// Resolves the `posh` executable path using explicit override, `$POSH_BIN`, or `$PATH`.
+pub fn resolve_posh_binary(explicit: Option<str>) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if explicit is .Some(path) {
+        if !path.is_empty() && (std.sys.Fs.exists(path) ?? false) {
+            return .Some(path.clone())
+        }
+    }
+    if std.sys.Env.var("POSH_BIN") is .Some(env_path) {
+        if !env_path.is_empty() && (std.sys.Fs.exists(env_path) ?? false) {
+            return .Some(env_path)
+        }
+    }
+    std.sys.which("posh", .BinaryOnly)
+}
+
+/// Builds the `std.sys.Command` for spawning `posh bridge`.
+pub fn bridge_command(posh_bin: str, docsets_host: Option<str>) -> std.sys.Command {
+    let cmd = std.sys.command(posh_bin)
+    cmd.args.push("bridge")
+    if docsets_host is .Some(host) {
+        if !host.is_empty() {
+            cmd.args.push("--host")
+            cmd.args.push(host.clone())
+        }
+    }
+    move cmd
+}
+
+/// Live bidirectional connection to one `posh bridge` child process.
+///
+/// Supports both synchronous one-shot/test exchanges (`send_request` + `poll_events`)
+/// and non-blocking UI polling (`poll_events(0u64, ...)`) without blocking the GPU render thread.
+pub struct LiveClient {
+    child: std.sys.IoChild
+    read_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    line_cursor: u64 = 0u64
+    connected: bool = true
+}
+
+/// Spawns `posh bridge` with piped stdin/stdout/stderr.
+pub fn LiveClient.spawn(posh_bin: str, docsets_host: Option<str>) -> LiveClient needs { std.sys.Process } fails { Error } {
+    let cmd = bridge_command(posh_bin, docsets_host)
+    let child = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { .. } => fail Error { message: "failed to spawn posh bridge ($posh_bin)" }
+    }
+    LiveClient { child: move child }
+}
+
+pub fn LiveClient.is_connected(client: LiveClient) -> bool {
+    client.connected
+}
+
+pub fn LiveClient.send_request(mut client: LiveClient, id: u64, method: str, move params_json: Option<str>) fails { Error } {
+    let line = try {
+        encode_request_line(id, method, move params_json)?
+    } catch {
+        jsonrpc.Error { .. } => fail Error { message: "failed to encode JSON-RPC request" }
+    }
+    client.write_line(line)?
+}
+
+pub fn LiveClient.send_cancel(mut client: LiveClient, target_id: u64) fails { Error } {
+    let line = try {
+        encode_cancel_line(target_id)?
+    } catch {
+        jsonrpc.Error { .. } => fail Error { message: "failed to encode $/cancelRequest" }
+    }
+    client.write_line(line)?
+}
+
+priv fn LiveClient.write_line(mut client: LiveClient, line: str) fails { Error } {
+    if !client.connected {
+        fail Error { message: "bridge process is disconnected" }
+    }
+    try {
+        client.child.write_all(line)?
+    } catch {
+        std.sys.IoError { .. } => {
+            client.connected = false
+            fail Error { message: "failed writing to posh bridge stdin" }
+        }
+    }
+}
+
+/// Reads all currently available stdout data (waiting up to `timeout_ns` for the first chunk;
+/// pass `0` for a non-blocking poll) and appends every complete NDJSON `WireEvent` into `out`.
+pub fn LiveClient.poll_events(mut client: LiveClient, timeout_ns: u64, mut out: Vec<WireEvent>) {
+    if !client.connected { return }
+    let wait_ns = timeout_ns
+    let reads: u64 = 0u64
+    while reads < 64u64 {
+        let timed_out = false
+        let failed = false
+        let n = try {
+            client.child.read_stdout_within(mut client.read_buf, wait_ns)?
+        } catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                timed_out = true
+                0u64
+            }
+            std.sys.IoError { .. } => {
+                failed = true
+                0u64
+            }
+        }
+        if timed_out {
+            break
+        }
+        if failed {
+            client.connected = false
+            out.push(.Disconnected { reason: "bridge stdout read error" })
+            return
+        }
+        if n == 0u64 {
+            drain_complete_lines(mut client.read_buf, mut client.line_cursor, mut out)
+            client.connected = false
+            out.push(.Disconnected { reason: "posh bridge exited" })
+            return
+        }
+        drain_complete_lines(mut client.read_buf, mut client.line_cursor, mut out)
+        wait_ns = 0u64
+        reads += 1u64
+    }
+}
+
+/// Closes stdin and shuts down `posh bridge` cleanly.
+pub fn LiveClient.close(move client: LiveClient) needs { std.sys.Process } {
+    let c = move client.child
+    let _ = try { c.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 0u8 } }
+}
+
+/// Splits complete `\n`-terminated frames from `buf` starting at `cursor` and compacts leftover bytes.
+pub fn drain_complete_lines(mut buf: std.bytes.Bytes, mut cursor: u64, mut out: Vec<WireEvent>) {
+    let bytes = buf.view_of()
+    let total = bytes.len()
+    let start = cursor
+    let i = start
+    while i < total {
+        if bytes[i] == '\n' {
+            let slice = bytes[start..i]
+            let line = std.text.from_utf8_lossy(slice)
+            if !line.trim().is_empty() {
+                out.push(decode_wire_line(line))
+            }
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    if start == 0u64 {
+        cursor = 0u64
+        return
+    }
+    if start >= total {
+        buf.clear()
+        cursor = 0u64
+        return
+    }
+    let rem = Vec.with_capacity<u8>(total - start)
+    let j = start
+    while j < total {
+        rem.push(bytes[j])
+        j += 1u64
+    }
+    buf.clear()
+    buf.push_bytes(rem.view_of())
+    cursor = 0u64
+}

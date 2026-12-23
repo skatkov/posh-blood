@@ -1,0 +1,89 @@
+/// Document navigation stack supporting both TUI Back/Collapse and desktop Forward history.
+namespace posh_blood.state
+
+@derive(Eq, Show)
+pub struct DocLocation {
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub docset_kind: str = ""
+    pub path: str = ""
+    pub fragment: str = ""
+}
+
+@derive(Eq, Show)
+pub struct NavigationHistory {
+    pub entries: Vec<DocLocation> = []
+    /// Index of the currently active document inside `entries` when `entries` is non-empty.
+    pub cursor: Option<u64> = .None
+}
+
+pub fn NavigationHistory.new() -> NavigationHistory {
+    NavigationHistory {}
+}
+
+pub fn NavigationHistory.current(h: NavigationHistory) -> Option<DocLocation> {
+    if h.cursor is .Some(ix) {
+        return h.entries.get_cloned(ix)
+    }
+    .None
+}
+
+pub fn NavigationHistory.can_go_back(h: NavigationHistory) -> bool {
+    if h.cursor is .Some(ix) { ix > 0u64 } else { false }
+}
+
+pub fn NavigationHistory.can_go_forward(h: NavigationHistory) -> bool {
+    if h.cursor is .Some(ix) { ix + 1u64 < h.entries.len() } else { false }
+}
+
+/// Pushes a new document location, truncating any forward stack beyond `cursor`.
+pub fn NavigationHistory.push(mut h: NavigationHistory, move loc: DocLocation) {
+    if h.cursor is .Some(ix) {
+        if h.entries[ix] == loc {
+            return
+        }
+        let keep = ix + 1u64
+        while h.entries.len() > keep {
+            let _ = try { h.entries.pop()? } catch { NotFound {} => break }
+        }
+    }
+    let next_ix = h.entries.len()
+    h.entries.push(move loc)
+    h.cursor = .Some(next_ix)
+}
+
+/// Steps one document back (TUI `Backspace` / desktop Back button).
+/// Returns `.Some(loc)` when moving to an earlier document, or `.None` when popping out of the viewer.
+pub fn NavigationHistory.go_back(mut h: NavigationHistory) -> Option<DocLocation> {
+    match h.cursor {
+        .Some(ix) if ix > 0u64 => {
+            let prev = ix - 1u64
+            h.cursor = .Some(prev)
+            h.entries.get_cloned(prev)
+        }
+        .Some(_) => {
+            h.clear()
+            .None
+        }
+        .None => .None
+    }
+}
+
+/// Steps one document forward (desktop Forward button).
+pub fn NavigationHistory.go_forward(mut h: NavigationHistory) -> Option<DocLocation> {
+    if h.cursor is .Some(ix) {
+        if ix + 1u64 < h.entries.len() {
+            let next = ix + 1u64
+            h.cursor = .Some(next)
+            return h.entries.get_cloned(next)
+        }
+    }
+    .None
+}
+
+/// Collapses the entire document stack back to the originating sidebar/search view (TUI `Esc`).
+pub fn NavigationHistory.clear(mut h: NavigationHistory) {
+    h.entries.clear()
+    h.cursor = .None
+}

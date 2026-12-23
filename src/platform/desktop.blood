@@ -1,0 +1,115 @@
+/// Cross-platform desktop helpers: native clipboard, validated URL opening, and folder picking.
+namespace posh_blood.platform
+
+/// Returns `true` only for `http://` or `https://` URLs with a non-empty host.
+pub fn is_safe_web_url(url: str) -> bool {
+    let trimmed = url.trim()
+    if trimmed.starts_with("https://") {
+        return trimmed.len() > 8u64 && !trimmed[8u64..trimmed.len()].starts_with("/")
+    }
+    if trimmed.starts_with("http://") {
+        return trimmed.len() > 7u64 && !trimmed[7u64..trimmed.len()].starts_with("/")
+    }
+    false
+}
+
+/// Copies UTF-8 text to the native OS clipboard via `ui.WindowHost` (macOS, Wayland, and X11).
+pub fn copy_text(window_handle: u64, text: str) -> bool needs { ui.WindowHost } {
+    if window_handle == 0u64 || text.trim().is_empty() {
+        return false
+    }
+    ui.WindowHost.clipboard_write(window_handle, text) != 0u64
+}
+
+/// Opens an external `http://` or `https://` URL via `ui.desktop.open_url` (macOS/Windows)
+/// or `xdg-open` fallback on Linux.
+pub fn open_external_url(url: str) -> Result<(), str> needs { ui.desktop.Host, std.sys.Process } {
+    if !is_safe_web_url(url) {
+        return .Err("Refused to open non-HTTP(S) URL: $url")
+    }
+    let desktop_res = try {
+        ui.desktop.open_url(url)?
+        true
+    } catch {
+        ui.desktop.Error.Unsupported {} => false
+        ui.desktop.Error.InvalidUrl { message } => return .Err(move message)
+        ui.desktop.Error.InvalidInput { message } => return .Err(move message)
+        ui.desktop.Error.Failed { message } => return .Err(move message)
+    }
+    if desktop_res {
+        return .Ok(())
+    }
+    // Linux fallback: invoke xdg-open without a shell
+    let cmd = std.sys.command("xdg-open")
+    cmd.args.push(url.clone())
+    let spawned = try {
+        std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    } catch {
+        std.sys.IoError { .. } => return .Err("Failed to launch browser via xdg-open")
+    }
+    let detach_res = std.sys.IoChild.detach(move spawned)
+    match move detach_res {
+        .Ok(_) => .Ok(())
+        .Err(std.sys.IoDetachError { child, .. }) => {
+            let _ = try { std.sys.IoChild.close_exit(move child)? } catch { std.sys.IoError { .. } => std.sys.Exit.Code { code: 0u8 } }
+            .Err("Failed to detach browser launcher")
+        }
+    }
+}
+
+/// Attempts to open a native directory picker (macOS/Windows); returns `.None` when unsupported
+/// or canceled so Linux falls back to the built-in Blood folder picker modal.
+pub fn pick_directory_native(current_dir: str) -> Option<str> needs { ui.desktop.Host } {
+    let dir_opt: Option<str> = if current_dir.is_empty() { .None } else { .Some(current_dir.clone()) }
+    let opts = ui.desktop.OpenFileOptions {
+        title: .Some("Open Ruby Project")
+        prompt: .Some("Open")
+        directory: move dir_opt
+        can_choose_files: false
+        can_choose_directories: true
+        allows_multiple: false
+    }
+    let picked = try {
+        ui.desktop.open_files(opts)?
+    } catch {
+        ui.desktop.Error.Unsupported {} => return .None
+        ui.desktop.Error.InvalidUrl { .. } => return .None
+        ui.desktop.Error.InvalidInput { .. } => return .None
+        ui.desktop.Error.Failed { .. } => return .None
+    }
+    if move picked is .Some(paths) {
+        if paths.len() > 0u64 {
+            return .Some(paths[0u64].clone())
+        }
+    }
+    .None
+}
+
+/// Lists immediate subdirectories inside `dir` for the cross-platform project picker modal.
+pub fn list_subdirectories(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = try {
+        std.sys.Fs.list(dir)?
+    } catch {
+        std.sys.IoError { .. } => return []
+    }
+    let dirs: Vec<str> = []
+    let i: u64 = 0u64
+    while i < entries.len() {
+        let e = entries[i]
+        if e.kind is .Dir && !e.name.starts_with(".") {
+            dirs.push(e.name.clone())
+        }
+        i += 1u64
+    }
+    dirs.sort()
+    dirs
+}
+
+test "is_safe_web_url accepts only http/https with host" {
+    assert is_safe_web_url("https://ruby-lang.org/en")
+    assert is_safe_web_url("http://example.com")
+    assert !is_safe_web_url("javascript:alert(1)")
+    assert !is_safe_web_url("file:///etc/passwd")
+    assert !is_safe_web_url("https:///no-host")
+    assert !is_safe_web_url("mailto:test@example.com")
+}

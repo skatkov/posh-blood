@@ -1,0 +1,59 @@
+/// Timed status banner state mirroring `posh/tui/status.go` (5-second TTL).
+namespace posh_blood.state
+
+pub const DEFAULT_STATUS_TTL_MS: u64 = 5000u64
+
+@derive(Copy, Eq, Show)
+pub enum StatusTone {
+    Info
+    Success
+    Warn
+    Error
+}
+
+@derive(Eq, Show)
+pub struct StatusBanner {
+    pub tone: StatusTone = .Info
+    pub message: str = ""
+    pub id: u64 = 0u64
+}
+
+pub fn StatusBanner.new() -> StatusBanner {
+    StatusBanner {}
+}
+
+pub fn StatusBanner.is_empty(s: StatusBanner) -> bool {
+    s.message.is_empty()
+}
+
+pub fn StatusBanner.badge(s: StatusBanner) -> str {
+    match s.tone {
+        .Error => "ERROR"
+        .Warn => "WARNING"
+        .Info => "OKAY!"
+        .Success => "OKAY!"
+    }
+}
+
+/// Replaces the current banner and returns the new monotonic ID for TTL expiry.
+pub fn StatusBanner.set(mut s: StatusBanner, tone: StatusTone, message: str) -> u64 {
+    s.id += 1u64
+    if message.is_empty() {
+        s.message = ""
+        return s.id
+    }
+    s.tone = tone
+    s.message = message.clone()
+    s.id
+}
+
+pub fn StatusBanner.clear(mut s: StatusBanner) {
+    s.message = ""
+}
+
+/// Clears the banner only if `status_id` matches the currently displayed message.
+pub fn StatusBanner.clear_expired(mut s: StatusBanner, status_id: u64) {
+    if status_id == s.id {
+        s.message = ""
+    }
+}

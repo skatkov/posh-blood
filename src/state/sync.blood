@@ -1,0 +1,108 @@
+/// 3-stage documentation sync state mirroring `posh/tui/sync.go` and `posh/tui/gemfile.go`.
+namespace posh_blood.state
+
+pub fn default_sync_stages() -> Vec<posh_blood.bridge.SyncStageInfo> {
+    [
+        posh_blood.bridge.SyncStageInfo { id: "check", title: "Check coverage" },
+        posh_blood.bridge.SyncStageInfo { id: "download", title: "Download" },
+        posh_blood.bridge.SyncStageInfo { id: "import", title: "Import" },
+    ]
+}
+
+pub struct SyncState {
+    pub prompt_open: bool = false
+    pub prompt_yes_selected: bool = true
+    pub syncing: bool = false
+    pub canceling: bool = false
+    pub attempted: bool = false
+    pub sync_id: Option<u64> = .None
+    pub stages: Vec<posh_blood.bridge.SyncStageInfo> = default_sync_stages()
+    pub error_dialog: str = ""
+}
+
+pub fn SyncState.new() -> SyncState {
+    SyncState {}
+}
+
+pub fn SyncState.begin(mut s: SyncState) {
+    s.prompt_open = false
+    s.attempted = true
+    s.syncing = true
+    s.canceling = false
+    s.sync_id = .None
+    s.stages = default_sync_stages()
+    s.error_dialog = ""
+}
+
+pub fn SyncState.request_cancel(mut s: SyncState) {
+    if s.syncing {
+        s.canceling = true
+    }
+}
+
+pub fn SyncState.finish_canceled(mut s: SyncState) -> (StatusTone, str) {
+    s.syncing = false
+    s.canceling = false
+    s.sync_id = .None
+    s.prompt_open = false
+    (.Warn, "Sync canceled")
+}
+
+pub fn SyncState.dismiss_error(mut s: SyncState) {
+    s.error_dialog = ""
+}
+
+pub fn SyncState.fail_with(mut s: SyncState, message: str) {
+    s.syncing = false
+    s.canceling = false
+    s.sync_id = .None
+    s.prompt_open = false
+    s.error_dialog = message.clone()
+}
+
+pub fn SyncState.set_sync_id(mut s: SyncState, id: u64) {
+    s.sync_id = .Some(id)
+}
+
+pub fn SyncState.apply_progress(mut s: SyncState, move progress: posh_blood.bridge.SyncProgressParams) {
+    if !s.syncing { return }
+    if s.sync_id is .Some(active_id) {
+        if active_id != progress.sync_id { return }
+    } else {
+        s.sync_id = .Some(progress.sync_id)
+    }
+    if s.canceling { return }
+    if progress.stages.len() > 0u64 {
+        s.stages = move progress.stages
+    }
+}
+
+/// Completes the sync session and returns `(tone, summary_message)` matching `tui/gemfile.go:syncStatus`.
+pub fn SyncState.finish(mut s: SyncState, finished: posh_blood.bridge.SyncFinishedParams, installed_count: u64) -> (StatusTone, str) {
+    s.syncing = false
+    s.canceling = false
+    s.sync_id = .None
+    s.prompt_open = false
+    if finished.cancelled {
+        return (.Warn, "Sync canceled")
+    }
+    let has_err = !finished.error.is_empty()
+    let has_warn = !finished.warning.is_empty()
+    if has_err && has_warn {
+        let msg = "${finished.warning} - Sync failed: ${finished.error}"
+        s.error_dialog = msg.clone()
+        return (.Error, move msg)
+    }
+    if has_err {
+        let msg = "Sync failed: ${finished.error}"
+        s.error_dialog = finished.error.clone()
+        return (.Error, move msg)
+    }
+    if has_warn {
+        return (.Warn, finished.warning.clone())
+    }
+    if installed_count == 0u64 {
+        return (.Warn, "No documentation is currently available for this project")
+    }
+    (.Success, "Sync process completed")
+}

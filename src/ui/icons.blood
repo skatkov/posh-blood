@@ -1,0 +1,252 @@
+/// GPU-rendered crisp vector icons (zero font-glyph dependency on Linux, macOS, and Windows).
+namespace posh_blood.ui
+
+@derive(Copy, Eq, Show)
+pub enum Icon {
+    ArrowLeft
+    ArrowRight
+    ChevronUp
+    ChevronDown
+    ChevronRight
+    Close
+    StarOutline
+    StarFilled
+    Search
+    Refresh
+    Spinner
+    Folder
+    Sun
+    Moon
+    Check
+    Circle
+    Copy
+    Outline
+}
+
+/// Returns the platform-appropriate primary shortcut modifier label ("Cmd" on macOS, "Ctrl" elsewhere).
+pub fn mod_label() -> str {
+    if std.os.target_os() == 1u8 { "Cmd" } else { "Ctrl" }
+}
+
+/// Draws a crisp GPU vector icon inside a `size_pt x size_pt` box using normalized 16x16 coordinates.
+pub fn draw_icon(
+    mut v: ui.View<posh_blood.state.Msg>,
+    key: str,
+    icon: Icon,
+    size_pt: f32,
+    ink: ui.Color,
+    overlay: bool,
+) {
+    let sz = ui.Size { w: size_pt, h: size_pt }
+    let sc = size_pt / 16.0
+    if icon == .Spinner {
+        v.canvas(key, sz) { mut c, _t =>
+            if overlay { c.set_overlay(true) }
+            let spin = ui.canvas.StrokeStyle {
+                width: 1.8 * sc
+                ink
+                caps: ui.CAP_ROUND
+                drift: ui.canvas.Drift.Spin { rad_per_s: 5.2 }
+            }
+            c.arc(pt(8.0, 8.0, sc), 5.2 * sc, 0.0, 4.4, spin)
+        }
+        return
+    }
+    v.canvas_static(key, sz) { mut c =>
+        if overlay { c.set_overlay(true) }
+        paint_static_icon(mut c, icon, sc, ink)
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum IconButtonTone {
+    Default
+    Accent
+    Ghost
+}
+
+/// Clickable button pairing a GPU vector icon with an optional text label.
+pub fn icon_button(
+    mut v: ui.View<posh_blood.state.Msg>,
+    key: str,
+    icon: Icon,
+    label: str,
+    p: Palette,
+    tone: IconButtonTone,
+    overlay: bool,
+    move msg: posh_blood.state.Msg,
+) {
+    let accent_bg = tone == .Accent
+    let ghost = tone == .Ghost
+    let bg_opt: Option<ui.Color> = match tone {
+        .Accent => .Some(p.accent)
+        .Ghost => .None
+        .Default => .Some(p.surface_alt)
+    }
+    let border_opt: Option<ui.Color> = match tone {
+        .Accent => .Some(p.accent)
+        .Ghost => .None
+        .Default => .Some(p.border)
+    }
+    let fg_col = if accent_bg { p.bg } else { p.fg }
+    let pad = if label.is_empty() { ui.Insets.all(5.0) } else { ui.Insets.xy(8.0, 5.0) }
+    let btn_st = v.style(ui.Style {
+        bg: bg_opt
+        hover_bg: .Some(if accent_bg { p.secondary } else if ghost { p.surface_alt } else { p.border })
+        border: border_opt
+        hover_border: .Some(p.accent)
+        border_w: if ghost { 0.0 } else { 1.0 }
+        radius: 6.0
+        pad
+        overlay
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: btn_st }) { mut v =>
+        v.on_click(move msg)
+        draw_icon(mut v, "ic", icon, 14.0, fg_col, overlay)
+        if !label.is_empty() {
+            v.text("lb", label, v.style(ui.Style {
+                color: .Some(fg_col)
+                font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+            }))
+        }
+    }
+}
+
+priv fn pt(x: f32, y: f32, sc: f32) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(x * sc, y * sc)
+}
+
+priv fn paint_static_icon(mut c: ui.canvas.Ctx, icon: Icon, sc: f32, ink: ui.Color) {
+    let st = ui.canvas.StrokeStyle { width: 1.65 * sc, ink, caps: ui.CAP_ROUND }
+    let thin = ui.canvas.StrokeStyle { width: 1.45 * sc, ink, caps: ui.CAP_ROUND }
+    match icon {
+        .ArrowLeft => {
+            c.line(pt(13.0, 8.0, sc), pt(3.5, 8.0, sc), st)
+            c.line(pt(7.5, 4.0, sc), pt(3.5, 8.0, sc), st)
+            c.line(pt(7.5, 12.0, sc), pt(3.5, 8.0, sc), st)
+        }
+        .ArrowRight => {
+            c.line(pt(3.0, 8.0, sc), pt(12.5, 8.0, sc), st)
+            c.line(pt(8.5, 4.0, sc), pt(12.5, 8.0, sc), st)
+            c.line(pt(8.5, 12.0, sc), pt(12.5, 8.0, sc), st)
+        }
+        .ChevronUp => {
+            c.line(pt(4.0, 10.0, sc), pt(8.0, 6.0, sc), st)
+            c.line(pt(8.0, 6.0, sc), pt(12.0, 10.0, sc), st)
+        }
+        .ChevronDown => {
+            c.line(pt(4.0, 6.0, sc), pt(8.0, 10.0, sc), st)
+            c.line(pt(8.0, 10.0, sc), pt(12.0, 6.0, sc), st)
+        }
+        .ChevronRight => {
+            c.line(pt(6.0, 4.0, sc), pt(10.5, 8.0, sc), st)
+            c.line(pt(10.5, 8.0, sc), pt(6.0, 12.0, sc), st)
+        }
+        .Close => {
+            c.line(pt(4.2, 4.2, sc), pt(11.8, 11.8, sc), st)
+            c.line(pt(11.8, 4.2, sc), pt(4.2, 11.8, sc), st)
+        }
+        .Search => {
+            c.arc(pt(7.0, 7.0, sc), 4.3 * sc, 0.0, 6.283185, st)
+            c.line(pt(10.3, 10.3, sc), pt(13.4, 13.4, sc), st)
+        }
+        .Refresh => {
+            c.arc(pt(8.0, 8.0, sc), 5.0 * sc, 0.45, 5.65, st)
+            // Arrowhead at top-right of arc
+            c.line(pt(12.2, 3.2, sc), pt(12.4, 6.4, sc), thin)
+            c.line(pt(9.3, 6.2, sc), pt(12.4, 6.4, sc), thin)
+        }
+        .Folder => {
+            c.line(pt(2.4, 4.5, sc), pt(6.5, 4.5, sc), thin)
+            c.line(pt(6.5, 4.5, sc), pt(8.0, 6.0, sc), thin)
+            c.line(pt(8.0, 6.0, sc), pt(13.6, 6.0, sc), thin)
+            c.line(pt(13.6, 6.0, sc), pt(13.6, 12.5, sc), thin)
+            c.line(pt(13.6, 12.5, sc), pt(2.4, 12.5, sc), thin)
+            c.line(pt(2.4, 12.5, sc), pt(2.4, 4.5, sc), thin)
+        }
+        .Sun => {
+            c.arc(pt(8.0, 8.0, sc), 2.8 * sc, 0.0, 6.283185, thin)
+            c.line(pt(8.0, 2.0, sc), pt(8.0, 3.4, sc), thin)
+            c.line(pt(8.0, 12.6, sc), pt(8.0, 14.0, sc), thin)
+            c.line(pt(2.0, 8.0, sc), pt(3.4, 8.0, sc), thin)
+            c.line(pt(12.6, 8.0, sc), pt(14.0, 8.0, sc), thin)
+            c.line(pt(3.8, 3.8, sc), pt(4.8, 4.8, sc), thin)
+            c.line(pt(11.2, 11.2, sc), pt(12.2, 12.2, sc), thin)
+            c.line(pt(12.2, 3.8, sc), pt(11.2, 4.8, sc), thin)
+            c.line(pt(4.8, 11.2, sc), pt(3.8, 12.2, sc), thin)
+        }
+        .Moon => {
+            c.arc(pt(8.3, 8.2, sc), 5.0 * sc, 0.65, 4.95, st)
+            c.arc(pt(11.0, 6.0, sc), 4.0 * sc, 1.55, 3.65, st)
+        }
+        .Check => {
+            c.line(pt(3.2, 8.4, sc), pt(6.6, 11.8, sc), st)
+            c.line(pt(6.6, 11.8, sc), pt(13.0, 4.6, sc), st)
+        }
+        .Circle => {
+            c.arc(pt(8.0, 8.0, sc), 4.6 * sc, 0.0, 6.283185, thin)
+        }
+        .Copy => {
+            // Back square
+            c.line(pt(5.5, 2.5, sc), pt(12.8, 2.5, sc), thin)
+            c.line(pt(12.8, 2.5, sc), pt(12.8, 9.8, sc), thin)
+            // Front square
+            c.line(pt(3.2, 5.2, sc), pt(10.5, 5.2, sc), thin)
+            c.line(pt(10.5, 5.2, sc), pt(10.5, 13.0, sc), thin)
+            c.line(pt(10.5, 13.0, sc), pt(3.2, 13.0, sc), thin)
+            c.line(pt(3.2, 13.0, sc), pt(3.2, 5.2, sc), thin)
+        }
+        .Outline => {
+            c.line(pt(2.5, 3.0, sc), pt(13.5, 3.0, sc), thin)
+            c.line(pt(13.5, 3.0, sc), pt(13.5, 13.0, sc), thin)
+            c.line(pt(13.5, 13.0, sc), pt(2.5, 13.0, sc), thin)
+            c.line(pt(2.5, 13.0, sc), pt(2.5, 3.0, sc), thin)
+            c.line(pt(9.6, 3.0, sc), pt(9.6, 13.0, sc), thin)
+        }
+        .StarOutline => {
+            paint_star(mut c, sc, ink, false)
+        }
+        .StarFilled => {
+            paint_star(mut c, sc, ink, true)
+        }
+        .Spinner => {}
+    }
+}
+
+priv fn paint_star(mut c: ui.canvas.Ctx, sc: f32, ink: ui.Color, filled: bool) {
+    let p0 = pt(8.0, 2.2, sc)
+    let p1 = pt(9.8, 6.0, sc)
+    let p2 = pt(14.0, 6.5, sc)
+    let p3 = pt(10.9, 9.4, sc)
+    let p4 = pt(11.7, 13.6, sc)
+    let p5 = pt(8.0, 11.6, sc)
+    let p6 = pt(4.3, 13.6, sc)
+    let p7 = pt(5.1, 9.4, sc)
+    let p8 = pt(2.0, 6.5, sc)
+    let p9 = pt(6.2, 6.0, sc)
+    if filled {
+        let ctr = pt(8.0, 8.3, sc)
+        c.tri_solid(ctr, p0, p1, ink, 0u32)
+        c.tri_solid(ctr, p1, p2, ink, 0u32)
+        c.tri_solid(ctr, p2, p3, ink, 0u32)
+        c.tri_solid(ctr, p3, p4, ink, 0u32)
+        c.tri_solid(ctr, p4, p5, ink, 0u32)
+        c.tri_solid(ctr, p5, p6, ink, 0u32)
+        c.tri_solid(ctr, p6, p7, ink, 0u32)
+        c.tri_solid(ctr, p7, p8, ink, 0u32)
+        c.tri_solid(ctr, p8, p9, ink, 0u32)
+        c.tri_solid(ctr, p9, p0, ink, 0u32)
+    } else {
+        let st = ui.canvas.StrokeStyle { width: 1.35 * sc, ink, caps: ui.CAP_ROUND }
+        c.line(p0, p1, st)
+        c.line(p1, p2, st)
+        c.line(p2, p3, st)
+        c.line(p3, p4, st)
+        c.line(p4, p5, st)
+        c.line(p5, p6, st)
+        c.line(p6, p7, st)
+        c.line(p7, p8, st)
+        c.line(p8, p9, st)
+        c.line(p9, p0, st)
+    }
+}

@@ -1,0 +1,98 @@
+/// Local docset image decoder (base64 + `pkg/image`) and GPU texture registry (`Window.upload_image`).
+namespace posh_blood.images
+
+pub struct DecodedImage {
+    pub destination: str
+    pub width: u64
+    pub height: u64
+    pub rgba: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub struct UploadedImage {
+    pub image_id: ui.ImageId
+    pub width: u64
+    pub height: u64
+}
+
+/// Decodes base64-encoded PNG/JPEG/GIF/WebP bytes from `document/read_image` into straight RGBA8.
+pub fn decode_base64_image(destination: str, data_base64: str) -> Option<DecodedImage> {
+    let raw = try {
+        std.enc.base64_decode_vec(data_base64, .Standard)?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    let img = try {
+        image.decode(raw.view_of(), image.Caps {})?
+    } catch {
+        image.Error.Malformed {} => return .None
+        image.Error.Unsupported {} => return .None
+        image.Error.PixelLimit { .. } => return .None
+    }
+    .Some(DecodedImage {
+        destination: destination.clone()
+        width: img.w.to_u64()
+        height: img.h.to_u64()
+        rgba: move img.pixels
+    })
+}
+
+/// Per-document GPU texture cache managing pending uploads, active textures, and cleanup.
+pub struct ImageCache {
+    pub uploaded: Map<str, UploadedImage> = Map.new()
+    pub pending_upload: Vec<DecodedImage> = []
+    pub requested: Set<str> = Set.new()
+    pub release_queue: Vec<ui.ImageId> = []
+}
+
+pub fn ImageCache.new() -> ImageCache {
+    ImageCache {}
+}
+
+/// Marks `destination` as requested; returns `true` only on the first request for this document.
+pub fn ImageCache.mark_requested(mut c: ImageCache, destination: str) -> bool {
+    if c.uploaded.contains(destination) { return false }
+    c.requested.insert(destination.clone())
+}
+
+/// Queues a decoded RGBA8 image for upload on the next window host pass.
+pub fn ImageCache.enqueue_decoded(mut c: ImageCache, move decoded: DecodedImage) {
+    c.pending_upload.push(move decoded)
+}
+
+pub fn ImageCache.lookup(c: ImageCache, destination: str) -> Option<UploadedImage> {
+    c.uploaded.lookup(destination)
+}
+
+/// Clears current document images and schedules their GPU textures for release.
+pub fn ImageCache.reset_for_document(mut c: ImageCache) {
+    let keys = c.uploaded.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if c.uploaded.lookup(keys[i]) is .Some(entry) {
+            c.release_queue.push(entry.image_id)
+        }
+        i += 1u64
+    }
+    c.uploaded = Map.new()
+    c.pending_upload.clear()
+    c.requested = Set.new()
+}
+
+/// Flushes pending releases and uploads against the live `ui.Window`.
+pub fn ImageCache.sync_window(mut c: ImageCache, mut sh: ui.Window) needs { ui.WindowHost } {
+    while c.release_queue.len() > 0u64 {
+        let id = c.release_queue.pop() catch { NotFound {} => break }
+        sh.release_image(id)
+    }
+    let pending = std.mem.take(mut c.pending_upload)
+    let i: u64 = 0u64
+    while i < pending.len() {
+        let img_id = sh.upload_image(pending[i].rgba.view_of(), pending[i].width, pending[i].height)
+        c.uploaded.insert(
+            pending[i].destination.clone(),
+            UploadedImage { image_id: img_id, width: pending[i].width, height: pending[i].height },
+        )
+        i += 1u64
+    }
+}

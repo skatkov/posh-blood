@@ -1,0 +1,248 @@
+/// POSH Blood desktop application entrypoint: CLI parsing, bridge lifecycle, and `ui.app.Runner`.
+namespace posh_blood
+
+struct CliConfig {
+    project_dir: str = ""
+    posh_bin: str = ""
+    host: str = ""
+}
+
+priv fn parse_cli_args(args: [str]) -> CliConfig {
+    let cfg = CliConfig {}
+    let i: u64 = 0u64
+    while i < args.len {
+        let a = args[i]
+        if (a == "--project" || a == "-p") && i + 1u64 < args.len {
+            cfg.project_dir = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--posh-bin" && i + 1u64 < args.len {
+            cfg.posh_bin = args[i + 1u64].clone()
+            i += 2u64
+        } else if a == "--host" && i + 1u64 < args.len {
+            cfg.host = args[i + 1u64].clone()
+            i += 2u64
+        } else if !a.starts_with("-") && cfg.project_dir.is_empty() {
+            cfg.project_dir = a.clone()
+            i += 1u64
+        } else {
+            i += 1u64
+        }
+    }
+    cfg
+}
+
+priv fn drain_effects(
+    mut state: posh_blood.state.AppState,
+    mut client: posh_blood.bridge.LiveClient,
+    window_handle: u64,
+    mut cmds: ui.Cmds<posh_blood.state.Msg>,
+) needs { std.sys.Process, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    let effects = std.mem.take(mut state.effects)
+    let i: u64 = 0u64
+    while i < effects.len() {
+        match effects[i].clone() {
+            .BridgeRequest { id, method, params_json } => {
+                let send_err: Option<str> = try {
+                    client.send_request(id, method, move params_json)?
+                    .None
+                } catch {
+                    posh_blood.bridge.Error { message } => .Some(move message)
+                }
+                if move send_err is .Some(err) {
+                    state.apply_wire_event(.Disconnected { reason: move err }, mut cmds)
+                }
+            }
+            .BridgeCancel { target_id } => {
+                let _ = try { client.send_cancel(target_id)?; true } catch { posh_blood.bridge.Error { .. } => false }
+            }
+            .CopyClipboard { text, success_message } => {
+                if posh_blood.platform.copy_text(window_handle, text) {
+                    state.set_status(.Success, success_message, mut cmds)
+                } else {
+                    state.set_status(.Warn, "Clipboard unavailable on this host", mut cmds)
+                }
+            }
+            .OpenExternalUrl { url } => {
+                if posh_blood.platform.open_external_url(url) is .Err(msg) {
+                    state.set_status(.Error, msg, mut cmds)
+                }
+            }
+            .PickDirectoryNative { current_dir } => {
+                if posh_blood.platform.pick_directory_native(current_dir) is .Some(chosen) {
+                    cmds.send(.OpenProject { path: move chosen })
+                }
+            }
+            .ListDirectory { dir } => {
+                state.project_picker_dirs = posh_blood.platform.list_subdirectories(dir)
+            }
+        }
+        i += 1u64
+    }
+}
+
+priv fn poll_bridge(
+    mut state: posh_blood.state.AppState,
+    mut client: posh_blood.bridge.LiveClient,
+    mut cmds: ui.Cmds<posh_blood.state.Msg>,
+) {
+    if !client.is_connected() { return }
+    let evs: Vec<posh_blood.bridge.WireEvent> = []
+    client.poll_events(0u64, mut evs)
+    let i: u64 = 0u64
+    while i < evs.len() {
+        state.apply_wire_event(evs[i].clone(), mut cmds)
+        i += 1u64
+    }
+}
+
+priv fn declare_main_window(s: posh_blood.state.AppState, mut sh: ui.app.Shell<ui.app.Main, posh_blood.state.Msg>) {
+    let title = if s.project_name.is_empty() {
+        "POSH"
+    } else {
+        "POSH — ${s.project_name}"
+    }
+    sh.window_with(ui.app.MAIN, title, ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1200.0, 780.0)
+            min: .Some(ui.app.Size.new(720.0, 480.0))
+            close: .Ask
+        }
+        theme: s.theme.to_ui_theme()
+    })
+    sh.on_close(.RequestQuit)
+    sh.on_quit(.RequestQuit)
+    // Zero-CPU idle: only schedule bridge polling while requests or sync are in flight.
+    if s.has_pending_bridge_work() {
+        sh.every("bridge", std.time.millis(4), .BridgeDrain)
+    }
+}
+
+priv fn cursor_for_hover(hover: ui.Id, dragging: bool) -> ui.PointerCursor {
+    let body = ui.key("root").child("shell").child("body")
+    if dragging
+        || hover == body.child("split_left")
+        || hover == body.child("split_right") {
+        return .ResizeEW
+    }
+    if hover.is_none() {
+        return .Default
+    }
+    if hover == body.child("sidebar").child("filter_row").child("filter_box")
+        || hover == body.child("reader").child("find_bar").child("find_input")
+        || hover == ui.key("root").child("search_backdrop").child("search_modal").child("search_input")
+        || hover == ui.key("root").child("project_dialog").child("center").child("card").child("path_row").child("proj_input") {
+        return .Text
+    }
+    .Pointer
+}
+
+priv fn sync_window_cursor(mut r: ui.app.Runner<ui.app.Main, posh_blood.state.Msg>) needs { ui.WindowHost } {
+    if r.find_slot(ui.app.MAIN) is .Some(ix) {
+        let leased = r.take_slot(ix)
+        if move leased is .Some(lw) {
+            defer r.restore_slot(ix, move lw)
+            let want = cursor_for_hover(lw.session.scene.eph.hover, lw.session.scene.eph.drag.is_some())
+            let _ = lw.sh.set_cursor(want)
+        }
+    }
+}
+
+priv fn run_connected(
+    mut state: posh_blood.state.AppState,
+    move client: posh_blood.bridge.LiveClient,
+) -> u8 needs { std.sys.Process, std.sys.Fs, ui.WindowHost, ui.desktop.Host } {
+    defer client.close()
+
+    let boot_cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    drain_effects(mut state, mut client, 0u64, mut boot_cmds)
+
+    let r = ui.app.Runner.open<ui.app.Main, posh_blood.state.Msg>()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+
+    let running = true
+    while running {
+        let win_handle = r.window_handle(ui.app.MAIN)
+        running = r.next(
+            mut state,
+            |s, mut sh| { declare_main_window(s, mut sh) },
+            |_wid, s, mut v| { posh_blood.ui.draw_workspace(s, mut v) },
+            |mut s, move msg, mut cmds| {
+                s.update(move msg, mut cmds)
+                drain_effects(mut s, mut client, win_handle, mut cmds)
+                poll_bridge(mut s, mut client, mut cmds)
+                drain_effects(mut s, mut client, win_handle, mut cmds)
+            },
+        )
+        sync_window_cursor(mut r)
+        // Upload any newly decoded document images to the GPU window and free evicted textures.
+        if state.images.pending_upload.len() > 0u64 || state.images.release_queue.len() > 0u64 {
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                state.images.sync_window(mut sh)
+            }
+        }
+        if r.open_error_count() > 0u64 {
+            return 2u8
+        }
+    }
+    0u8
+}
+
+priv fn run_disconnected(mut state: posh_blood.state.AppState) -> u8 needs { ui.WindowHost } {
+    let r = ui.app.Runner.open<ui.app.Main, posh_blood.state.Msg>()
+    defer r.close()
+    r.set_quit_policy(.Ask)
+
+    let running = true
+    while running {
+        running = r.next(
+            mut state,
+            |s, mut sh| { declare_main_window(s, mut sh) },
+            |_wid, s, mut v| { posh_blood.ui.draw_workspace(s, mut v) },
+            |mut s, move msg, mut cmds| { s.update(move msg, mut cmds) },
+        )
+        sync_window_cursor(mut r)
+        if r.open_error_count() > 0u64 {
+            return 2u8
+        }
+    }
+    0u8
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, ui.desktop.Host.Live } {
+        let args = std.os.args()
+        let cfg = parse_cli_args(args.view_of())
+
+        // Empty project_dir tells `posh bridge` `project/open` to resolve the process working directory.
+        let state = posh_blood.state.AppState.new(cfg.project_dir)
+        let explicit_bin: Option<str> = if cfg.posh_bin.is_empty() { .None } else { .Some(cfg.posh_bin.clone()) }
+        let host_opt: Option<str> = if cfg.host.is_empty() { .None } else { .Some(cfg.host.clone()) }
+
+        match posh_blood.bridge.resolve_posh_binary(explicit_bin) {
+            .Some(posh_bin) => {
+                let spawned: Result<posh_blood.bridge.LiveClient, str> = try {
+                    .Ok(posh_blood.bridge.LiveClient.spawn(posh_bin, host_opt)?)
+                } catch {
+                    posh_blood.bridge.Error { message } => .Err(move message)
+                }
+                match move spawned {
+                    .Ok(cli) => {
+                        state.bootstrap()
+                        run_connected(mut state, move cli)
+                    }
+                    .Err(message) => {
+                        state.bridge_connected = false
+                        state.bridge_error = move message
+                        run_disconnected(mut state)
+                    }
+                }
+            }
+            .None => {
+                state.bridge_connected = false
+                state.bridge_error = "Could not find `posh` executable on PATH or via --posh-bin / POSH_BIN"
+                run_disconnected(mut state)
+            }
+        }
+    }
+}

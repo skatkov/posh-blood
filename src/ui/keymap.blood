@@ -1,0 +1,211 @@
+/// Unified input-safe keyboard bindings: full POSH TUI Vim/Arrow shortcuts + desktop Cmd/Ctrl bindings.
+///
+/// NOTE: `pkg/ui` isolates base-layer `View.key` bindings behind any full-viewport modal backdrop
+/// (`overlay: true, blocks_input: true`). Therefore each modal declares its own `bind_*_shortcuts`
+/// helper inside its overlay container so shortcuts remain active while the modal is open.
+namespace posh_blood.ui
+
+pub fn bind_quit_shortcuts(s: posh_blood.state.AppState, mut v: ui.View<posh_blood.state.Msg>) {
+    if s.bookmarks.quitting { return }
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Char { ch: 'y' }, none, .ConfirmQuit)
+    v.key(ui.KeyIn.Char { ch: 'Y' }, shift, .ConfirmQuit)
+    v.key(ui.KeyIn.Char { ch: 'n' }, none, .CancelQuit)
+    v.key(ui.KeyIn.Char { ch: 'N' }, shift, .CancelQuit)
+    v.key(ui.KeyIn.Escape, none, .CancelQuit)
+    v.key(ui.KeyIn.Enter, none, .CancelQuit)
+}
+
+pub fn bind_remove_bookmark_shortcuts(mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Char { ch: 'y' }, none, .ConfirmRemoveBookmark)
+    v.key(ui.KeyIn.Char { ch: 'Y' }, shift, .ConfirmRemoveBookmark)
+    v.key(ui.KeyIn.Char { ch: 'n' }, none, .CancelRemoveBookmark)
+    v.key(ui.KeyIn.Char { ch: 'N' }, shift, .CancelRemoveBookmark)
+    v.key(ui.KeyIn.Escape, none, .CancelRemoveBookmark)
+    v.key(ui.KeyIn.Enter, none, .CancelRemoveBookmark)
+}
+
+pub fn bind_project_picker_shortcuts(mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Escape, none, .CloseProjectPicker)
+    v.key(ui.KeyIn.Enter, none, .ProjectPickerSubmit)
+}
+
+pub fn bind_sync_shortcuts(mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    v.key(ui.KeyIn.Escape, none, .CancelSync)
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .RequestQuit)
+    v.key(ui.KeyIn.Char { ch: 'q' }, cmd, .RequestQuit)
+}
+
+pub fn bind_sync_error_shortcuts(mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    v.key(ui.KeyIn.Escape, none, .DismissSyncError)
+    v.key(ui.KeyIn.Enter, none, .DismissSyncError)
+}
+
+pub fn bind_search_shortcuts(s: posh_blood.state.AppState, mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    let ctrl = ui.Mods { ctrl: true }
+
+    v.key(ui.KeyIn.Escape, none, .CloseSearch)
+    v.key(ui.KeyIn.Char { ch: 'k' }, cmd, .CloseSearch)
+    v.key(ui.KeyIn.Tab, none, .SearchToggleScope)
+    if s.search.editing {
+        v.key(ui.KeyIn.Enter, none, .SearchFocusResults)
+        v.key(ui.KeyIn.Down, none, .SearchFocusResults)
+        v.key(ui.KeyIn.Up, none, .SearchFocusResults)
+        v.key(ui.KeyIn.PageDown, none, .SearchFocusResults)
+        // Linux/Windows map physical Ctrl to `cmd`; macOS maps physical Ctrl to `ctrl`.
+        v.key(ui.KeyIn.Char { ch: 'j' }, cmd, .SearchFocusResults)
+        v.key(ui.KeyIn.Char { ch: 'j' }, ctrl, .SearchFocusResults)
+        v.key(ui.KeyIn.Char { ch: 'n' }, cmd, .SearchFocusResults)
+        v.key(ui.KeyIn.Char { ch: 'n' }, ctrl, .SearchFocusResults)
+    } else {
+        v.key(ui.KeyIn.Down, none, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Up, none, .SearchMove { delta: -1i64 })
+        v.key(ui.KeyIn.Char { ch: 'j' }, none, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'k' }, none, .SearchMove { delta: -1i64 })
+        v.key(ui.KeyIn.Char { ch: 'j' }, cmd, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'j' }, ctrl, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'n' }, cmd, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'n' }, ctrl, .SearchMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'p' }, cmd, .SearchMove { delta: -1i64 })
+        v.key(ui.KeyIn.Char { ch: 'p' }, ctrl, .SearchMove { delta: -1i64 })
+        v.key(ui.KeyIn.PageDown, none, .SearchMove { delta: 8i64 })
+        v.key(ui.KeyIn.PageUp, none, .SearchMove { delta: -8i64 })
+        v.key(ui.KeyIn.Right, none, .SearchMove { delta: 8i64 })
+        v.key(ui.KeyIn.Left, none, .SearchMove { delta: -8i64 })
+        v.key(ui.KeyIn.Enter, none, .SearchActivateSelected)
+        v.key(ui.KeyIn.Char { ch: '/' }, none, .SearchEditQuery)
+        v.key(ui.KeyIn.Char { ch: 'b' }, none, .SearchBookmarkSelected)
+        v.key(ui.KeyIn.Char { ch: 'q' }, none, .RequestQuit)
+    }
+}
+
+pub fn bind_shortcuts(s: posh_blood.state.AppState, mut v: ui.View<posh_blood.state.Msg>) {
+    let none = ui.Mods {}
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    let shift = ui.Mods { shift: true }
+
+    // Full-viewport overlay modals declare their own shortcuts inside their overlay scopes.
+    if s.has_modal_open() || s.search.open {
+        return
+    }
+
+    // Inline first-run sync prompt (inside sidebar, not a full-viewport overlay)
+    if s.sync.prompt_open {
+        v.key(ui.KeyIn.Left, none, .SyncPromptToggle)
+        v.key(ui.KeyIn.Right, none, .SyncPromptToggle)
+        v.key(ui.KeyIn.Char { ch: 'h' }, none, .SyncPromptToggle)
+        v.key(ui.KeyIn.Char { ch: 'l' }, none, .SyncPromptToggle)
+        v.key(ui.KeyIn.Tab, none, .SyncPromptToggle)
+        v.key(ui.KeyIn.Char { ch: 'y' }, none, .StartSync)
+        v.key(ui.KeyIn.Char { ch: 'Y' }, shift, .StartSync)
+        v.key(ui.KeyIn.Char { ch: 'n' }, none, .SyncPromptDismiss)
+        v.key(ui.KeyIn.Char { ch: 'N' }, shift, .SyncPromptDismiss)
+        v.key(ui.KeyIn.Escape, none, .SyncPromptDismiss)
+        v.key(ui.KeyIn.Enter, none, .SyncPromptConfirm)
+        v.key(ui.KeyIn.Char { ch: 'q' }, none, .RequestQuit)
+        return
+    }
+
+    // Global desktop Cmd/Ctrl shortcuts (always safe)
+    v.key(ui.KeyIn.Char { ch: 'k' }, cmd, .OpenGlobalSearch)
+    v.key(ui.KeyIn.Char { ch: 'f' }, cmd, .OpenFind)
+    v.key(ui.KeyIn.Char { ch: 't' }, cmd_shift, .ToggleTheme)
+    v.key(ui.KeyIn.Char { ch: 'r' }, cmd, .StartSync)
+    v.key(ui.KeyIn.Char { ch: 'o' }, cmd, .OpenProjectPicker)
+    v.key(ui.KeyIn.Char { ch: 'q' }, cmd, .RequestQuit)
+
+    // When a text input is focused, only bind Escape / Enter so ordinary typing is never hijacked
+    match s.active_input {
+        .SidebarFilter => {
+            v.key(ui.KeyIn.Escape, none, .ClearFilter)
+            v.key(ui.KeyIn.Enter, none, .FocusPane { pane: .Sidebar })
+            return
+        }
+        .DocFind => {
+            v.key(ui.KeyIn.Escape, none, .FindClear)
+            v.key(ui.KeyIn.Enter, none, .FindSubmit)
+            return
+        }
+        .GlobalSearch => { return }
+        .ProjectPath => { return }
+        .None => {}
+    }
+
+    // 9. No text input focused: full POSH TUI Vim + Arrow parity
+    v.key(ui.KeyIn.Char { ch: 'q' }, none, .RequestQuit)
+    if s.selection.active {
+        v.key(ui.KeyIn.Char { ch: 'c' }, cmd, .CopySelection)
+    }
+
+    match s.active_pane {
+        .Sidebar => {
+            v.key(ui.KeyIn.Down, none, .SidebarMove { delta: 1i64 })
+            v.key(ui.KeyIn.Up, none, .SidebarMove { delta: -1i64 })
+            v.key(ui.KeyIn.Char { ch: 'j' }, none, .SidebarMove { delta: 1i64 })
+            v.key(ui.KeyIn.Char { ch: 'k' }, none, .SidebarMove { delta: -1i64 })
+            v.key(ui.KeyIn.PageDown, none, .SidebarMove { delta: 12i64 })
+            v.key(ui.KeyIn.PageUp, none, .SidebarMove { delta: -12i64 })
+            v.key(ui.KeyIn.Enter, none, .SidebarActivate)
+            v.key(ui.KeyIn.Char { ch: 'f' }, none, .FocusFilter)
+            v.key(ui.KeyIn.Char { ch: '/' }, none, .OpenScopedSearch)
+            v.key(ui.KeyIn.Char { ch: 'b' }, none, .ToggleBookmarkSelected)
+            if s.sidebar_tab == .Bookmarks {
+                v.key(ui.KeyIn.Char { ch: 'x' }, none, .ToggleBookmarkSelected)
+            }
+            if s.active_docset.is_some() {
+                v.key(ui.KeyIn.Tab, none, .StepDocsetSection { delta: 1i64 })
+                v.key(ui.KeyIn.Tab, shift, .StepDocsetSection { delta: -1i64 })
+                if !s.sidebar_filter.is_empty() {
+                    v.key(ui.KeyIn.Escape, none, .ClearFilter)
+                } else {
+                    v.key(ui.KeyIn.Escape, none, .CloseDocset)
+                    v.key(ui.KeyIn.Backspace, none, .CloseDocset)
+                }
+            } else {
+                v.key(ui.KeyIn.Tab, none, .ToggleSidebarTab)
+                v.key(ui.KeyIn.Tab, shift, .ToggleSidebarTab)
+                if !s.sidebar_filter.is_empty() {
+                    v.key(ui.KeyIn.Escape, none, .ClearFilter)
+                }
+            }
+        }
+        .Reader => {
+            v.key(ui.KeyIn.Down, none, .ReaderScroll { delta_y: 42.0 })
+            v.key(ui.KeyIn.Up, none, .ReaderScroll { delta_y: -42.0 })
+            v.key(ui.KeyIn.Char { ch: 'j' }, none, .ReaderScroll { delta_y: 42.0 })
+            v.key(ui.KeyIn.Char { ch: 'k' }, none, .ReaderScroll { delta_y: -42.0 })
+            v.key(ui.KeyIn.Space, none, .ReaderScroll { delta_y: 300.0 })
+            v.key(ui.KeyIn.PageDown, none, .ReaderScroll { delta_y: 300.0 })
+            v.key(ui.KeyIn.PageUp, none, .ReaderScroll { delta_y: -300.0 })
+            v.key(ui.KeyIn.Char { ch: '/' }, none, .OpenFind)
+            v.key(ui.KeyIn.Char { ch: 'n' }, none, .FindNext)
+            v.key(ui.KeyIn.Char { ch: 'N' }, shift, .FindPrev)
+            v.key(ui.KeyIn.Char { ch: 'p' }, none, .FindPrev)
+            v.key(ui.KeyIn.Right, none, .FindNext)
+            v.key(ui.KeyIn.Left, none, .FindPrev)
+            v.key(ui.KeyIn.Char { ch: 'b' }, none, .ToggleBookmarkCurrentDoc)
+            v.key(ui.KeyIn.Tab, none, .ToggleOutline)
+            v.key(ui.KeyIn.Backspace, none, .GoBack)
+            if !s.find.query.is_empty() {
+                v.key(ui.KeyIn.Escape, none, .FindClear)
+            } else {
+                v.key(ui.KeyIn.Escape, none, .CollapseDocuments)
+            }
+        }
+        .Outline => {
+            v.key(ui.KeyIn.Tab, none, .FocusPane { pane: .Reader })
+            v.key(ui.KeyIn.Backspace, none, .GoBack)
+            v.key(ui.KeyIn.Escape, none, .CollapseDocuments)
+        }
+    }
+}

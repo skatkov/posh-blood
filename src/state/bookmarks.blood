@@ -1,0 +1,134 @@
+/// Queued bookmark session state mirroring `posh/tui/bookmark_session.go`.
+/// Serializes per-entry writes, handles rapid toggle coalescing, and flushes pending writes before quit.
+namespace posh_blood.state
+
+@derive(Eq, Hash, Show)
+pub struct BookmarkKey {
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub docset_kind: str = ""
+    pub document_path: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub struct BookmarkWriteState {
+    pub confirmed: bool = false
+    pub desired: bool = false
+    pub writing: bool = false
+    pub last_removal: u64 = 0u64
+}
+
+@derive(Eq, Show)
+pub enum BookmarkFinishAction {
+    None
+    /// Follow-up write needed because the user toggled again while the previous write was in flight.
+    WriteNext { key: BookmarkKey, bookmarked: bool }
+    /// Write completed cleanly; show status message and quit if `should_quit`.
+    Completed { message: str, is_error: bool, should_quit: bool }
+}
+
+pub struct BookmarkSession {
+    pub states: Map<BookmarkKey, BookmarkWriteState> = Map.new()
+    pub removal_id: u64 = 0u64
+    pub revision: u64 = 0u64
+    pub quitting: bool = false
+}
+
+pub fn BookmarkSession.new() -> BookmarkSession {
+    BookmarkSession {}
+}
+
+/// Resolves the optimistic bookmark value for `key`, falling back to `server_value` when untracked.
+pub fn BookmarkSession.resolve(s: BookmarkSession, key: BookmarkKey, server_value: bool) -> bool {
+    if s.states.lookup(key) is .Some(st) {
+        return st.desired
+    }
+    server_value
+}
+
+/// Queues a bookmark state change. Returns `.Some(desired)` when a bridge `bookmarks/set` call
+/// should be dispatched immediately, or `.None` when a write is already in flight or redundant.
+pub fn BookmarkSession.queue(mut s: BookmarkSession, move key: BookmarkKey, bookmarked: bool) -> Option<bool> {
+    let st = match s.states.lookup(key) {
+        .Some(existing) => existing
+        .None => BookmarkWriteState { confirmed: !bookmarked, desired: !bookmarked }
+    }
+    st.desired = bookmarked
+    if st.writing || st.desired == st.confirmed {
+        s.states.insert(move key, st)
+        return .None
+    }
+    st.writing = true
+    s.states.insert(move key, st)
+    .Some(st.desired)
+}
+
+/// Queues removal and increments `removal_id` so older toggles cannot override an explicit delete.
+pub fn BookmarkSession.remove(mut s: BookmarkSession, move key: BookmarkKey) -> Option<bool> {
+    s.removal_id += 1u64
+    let rid = s.removal_id
+    let dispatch = s.queue(key.clone(), false)
+    if s.states.lookup(key) is .Some(st) {
+        st.last_removal = rid
+        s.states.insert(move key, st)
+    }
+    dispatch
+}
+
+/// Reconciles a completed `bookmarks/set` response from `posh bridge`.
+pub fn BookmarkSession.finish(mut s: BookmarkSession, move key: BookmarkKey, bookmarked: bool, err: Option<str>) -> BookmarkFinishAction {
+    let st = match s.states.lookup(key) {
+        .Some(existing) => existing
+        .None => return .None
+    }
+    if !st.writing || st.confirmed == bookmarked {
+        return .None
+    }
+    if err is .Some(msg) {
+        st.desired = st.confirmed
+        st.writing = false
+        s.states.insert(move key, st)
+        s.revision += 1u64
+        return .Completed {
+            message: "Error updating bookmark: $msg"
+            is_error: true
+            should_quit: s.quitting && !s.pending()
+        }
+    }
+    st.confirmed = bookmarked
+    if st.desired != st.confirmed {
+        let next = st.desired
+        s.states.insert(key.clone(), st)
+        return .WriteNext { key: move key, bookmarked: next }
+    }
+    st.writing = false
+    s.states.insert(move key, st)
+    s.revision += 1u64
+    let message = if st.confirmed { "Added to bookmarks" } else { "Removed from bookmarks" }
+    .Completed {
+        message
+        is_error: false
+        should_quit: s.quitting && !s.pending()
+    }
+}
+
+pub fn BookmarkSession.pending(s: BookmarkSession) -> bool {
+    let keys = s.states.keys_view()
+    let i: u64 = 0u64
+    while i < keys.len() {
+        if s.states.lookup(keys[i]) is .Some(st) {
+            if st.writing { return true }
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Requests quit; returns `true` if the app can exit immediately, or `false` if waiting on writes.
+pub fn BookmarkSession.request_quit(mut s: BookmarkSession) -> bool {
+    if !s.pending() {
+        return true
+    }
+    s.quitting = true
+    false
+}

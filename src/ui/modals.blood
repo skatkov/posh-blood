@@ -1,0 +1,190 @@
+/// Modal dialogs: 3-stage Sync Progress, Remove Bookmark confirm, Quit confirm, Project Picker.
+namespace posh_blood.ui
+
+@inline
+priv fn modal_card(
+    mut v: ui.View<posh_blood.state.Msg>,
+    key: str,
+    title: str,
+    width: f32,
+    p: Palette,
+    move on_close: posh_blood.state.Msg,
+    body: |mut ui.View<posh_blood.state.Msg>| -> (),
+) {
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.56))
+        overlay: true
+        blocks_input: true
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 10.0
+        pad: ui.Insets.all(18.0)
+        overlay: true
+        blocks_input: true
+    })
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, style: scrim_st }) { mut v =>
+        v.rect("scrim", ui.Box { w: .Fill, h: .Fill })
+        v.on_click(move on_close)
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.col("card", ui.Box { w: .Fixed { pt: width }, h: .Hug, gap: 12.0, style: card_st }) { mut v =>
+                v.describe_dialog()
+                v.text("title", title, v.style(ui.Style {
+                    color: .Some(p.fg)
+                    font: ui.Font.sized(15.5, ui.FACE_SEMIBOLD)
+                }))
+                body(mut v)
+            }
+        }
+    }
+}
+
+priv fn truncate_stage_title(text: str, max_chars: u64) -> str {
+    let bytes = text.len()
+    let chars: u64 = 0u64
+    let cut: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes {
+        let b = text.byte(i)
+        if (b & 0xC0u8) != 0x80u8 {
+            if chars == max_chars {
+                return "${text[0u64..cut]}..."
+            }
+            chars += 1u64
+        }
+        i += 1u64
+        if chars + 3u64 <= max_chars {
+            cut = i
+        }
+    }
+    text.clone()
+}
+
+pub fn draw_modals(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let ui_theme = s.theme.to_ui_theme()
+
+    // 1. Live 3-stage Sync modal
+    if s.sync.syncing {
+        let done_count: u64 = 0u64
+        for i in 0..s.sync.stages.len() {
+            if s.sync.stages[i].done { done_count += 1u64 }
+        }
+        let ratio: f32 = if s.sync.stages.len() > 0u64 {
+            done_count.to_f32() / s.sync.stages.len().to_f32()
+        } else { 0.0 }
+        let dialog_title = if s.sync.canceling { "Canceling sync..." } else { "Syncing documentation..." }
+        modal_card(mut v, "sync_dialog", dialog_title, 480.0, p, .CancelSync) { mut v =>
+            bind_sync_shortcuts(mut v)
+            for i in 0..s.sync.stages.len() {
+                let st = s.sync.stages[i]
+                let stage_icon: Icon = if st.done { .Check } else if st.active { .Spinner } else { .Circle }
+                let col = if st.done { p.success } else if st.active { p.accent } else { p.fg_muted }
+                let label = truncate_stage_title(st.title, 54u64)
+                // Fixed row height + single-line truncation keeps Cancel button stationary during rapid progress updates.
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 22.0 }, gap: 8.0, align: .Center }) { mut v =>
+                    draw_icon(mut v, "m", stage_icon, 14.0, col, true)
+                    v.text("t", label, v.style(ui.Style { color: .Some(if st.active || st.done { p.fg } else { p.fg_muted }), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                }
+            }
+            ui.kit.progress_bar(mut v, "sync_bar", ratio, 444.0, ui_theme)
+            v.row("sync_foot", ui.Box { h: .Hug, justify: .End }) { mut v =>
+                let cancel_lbl = if s.sync.canceling { "Canceling..." } else { "Cancel" }
+                ui.kit.button(mut v, "cancel_sync", cancel_lbl, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, disabled: s.sync.canceling }, ui_theme, .CancelSync)
+            }
+        }
+    }
+
+    // 1b. Sync error dialog (stays visible until dismissed so errors like license/network limits are never missed)
+    if !s.sync.error_dialog.is_empty() {
+        modal_card(mut v, "sync_err_dialog", "Sync failed", 460.0, p, .DismissSyncError) { mut v =>
+            bind_sync_error_shortcuts(mut v)
+            v.text("se_msg", s.sync.error_dialog, v.style(ui.Style {
+                bg: .Some(p.error_bg)
+                color: .Some(p.error)
+                border: .Some(p.error)
+                border_w: 1.0
+                radius: 6.0
+                pad: ui.Insets.all(10.0)
+                font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+            }))
+            v.row("se_foot", ui.Box { h: .Hug, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "se_ok", "Close", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, ui_theme, .DismissSyncError)
+            }
+        }
+    }
+
+    // 2. Remove Bookmark confirmation dialog
+    if s.remove_bookmark_modal is .Some(bm) {
+        modal_card(mut v, "remove_bm_dialog", "Remove bookmark?", 420.0, p, .CancelRemoveBookmark) { mut v =>
+            bind_remove_bookmark_shortcuts(mut v)
+            v.text("rm_name", bm.title, v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) }))
+            v.text("rm_ask", "Are you sure? [y/N]", v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+            v.row("rm_btns", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "rm_no", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, ui_theme, .CancelRemoveBookmark)
+                ui.kit.button(mut v, "rm_yes", "Remove", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, ui_theme, .ConfirmRemoveBookmark)
+            }
+        }
+    }
+
+    // 3. Cross-platform Project Directory Picker modal
+    if s.project_picker_open {
+        let input_st = v.style(ui.Style {
+            bg: .Some(p.bg)
+            border: .Some(p.accent)
+            border_w: 1.0
+            radius: 6.0
+            pad: ui.Insets.xy(8.0, 6.0)
+            color: .Some(p.fg)
+            font: ui.Font.sized(13.0, ui.FACE_TABULAR_MONO)
+        })
+        modal_card(mut v, "project_dialog", "Open Ruby Project", 500.0, p, .CloseProjectPicker) { mut v =>
+            bind_project_picker_shortcuts(mut v)
+            v.row("path_row", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                ui.kit.button(mut v, "up_btn", "..", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, ui_theme, .ProjectPickerParent)
+                v.field("proj_input", "/path/to/ruby-project", s.project_picker_path, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 30.0 }, style: input_st }) { move val =>
+                    .ProjectPickerPathChanged { value: move val }
+                }
+            }
+            if s.project_picker_dirs.len() > 0u64 {
+                let dir_st = v.style(ui.Style { pad: ui.Insets.xy(8.0, 5.0), radius: 5.0, hover_bg: .Some(p.surface_alt) })
+                v.scroll("dir_list", ui.Box { h: .Fixed { pt: 200.0 }, gap: 2.0 }) { mut v =>
+                    for i in 0..s.project_picker_dirs.len() {
+                        let name = s.project_picker_dirs[i]
+                        v.row_ix(i, ui.Box { h: .Hug, gap: 6.0, align: .Center, style: dir_st }) { mut v =>
+                            v.on_click(.ProjectPickerEnterDir { name: name.clone() })
+                            draw_icon(mut v, "ic", .ChevronRight, 12.0, p.fg_muted, true)
+                            v.text("d", name, v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+                        }
+                    }
+                }
+            }
+            v.row("proj_btns", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                ui.kit.button(mut v, "proj_cancel", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, ui_theme, .CloseProjectPicker)
+                ui.kit.button(mut v, "proj_open", "Open Project", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, ui_theme, .ProjectPickerSubmit)
+            }
+        }
+    }
+
+    // 4. Quit confirmation modal (flushes pending bookmark writes cleanly)
+    if s.confirm_quit {
+        let msg = if s.bookmarks.quitting {
+            "Saving pending bookmark changes..."
+        } else {
+            "Are you sure you want to quit? [y/N]"
+        }
+        let show_buttons = !s.bookmarks.quitting
+        modal_card(mut v, "quit_dialog", "Quit POSH?", 400.0, p, .CancelQuit) { mut v =>
+            bind_quit_shortcuts(s, mut v)
+            v.text("q_msg", msg, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+            if show_buttons {
+                v.row("q_btns", ui.Box { h: .Hug, gap: 8.0, justify: .End }) { mut v =>
+                    ui.kit.button(mut v, "q_no", "Stay", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, ui_theme, .CancelQuit)
+                    ui.kit.button(mut v, "q_yes", "Quit", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, ui_theme, .ConfirmQuit)
+                }
+            }
+        }
+    }
+}

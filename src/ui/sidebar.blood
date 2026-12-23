@@ -1,0 +1,304 @@
+/// Left sidebar: Docsets & Bookmarks tabs, fuzzy filter, Classes/Methods/Files drill-down, empty states.
+namespace posh_blood.ui
+
+pub fn draw_sidebar(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    let ui_theme = s.theme.to_ui_theme()
+    let border_col = if s.active_pane == .Sidebar { p.accent } else { p.border }
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(border_col)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(10.0)
+        clip_children: true
+    })
+
+    v.col("sidebar", ui.Box { w: .Fixed { pt: s.sidebar_width }, h: .Fill, gap: 8.0, style: panel_st }) { mut v =>
+        // Tabs or Docset back header
+        match s.active_docset {
+            .Some(ds) => draw_docset_header(s, ds, p, ui_theme, mut v)
+            .None => {
+                let active_tab: u64 = if s.sidebar_tab == .Docsets { 0u64 } else { 1u64 }
+                ui.kit.tabs(mut v, "sidebar_tabs", ["Docsets", "Bookmarks"], active_tab, .Underline, ui_theme) { ix =>
+                    let next: posh_blood.state.SidebarTab = if ix == 0u64 { .Docsets } else { .Bookmarks }
+                    .SwitchSidebarTab { tab: next }
+                }
+            }
+        }
+
+        // Inline filter field (`f`)
+        let filter_st = v.style(ui.Style {
+            bg: .Some(p.bg)
+            border: .Some(if s.active_input == .SidebarFilter { p.accent } else { p.border })
+            border_w: 1.0
+            radius: 6.0
+            pad: ui.Insets.xy(8.0, 4.0)
+            color: .Some(p.fg)
+            font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        })
+        v.row("filter_row", ui.Box { h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.field("filter_box", "Filter (f)", s.sidebar_filter, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 28.0 }, style: filter_st }) { move val =>
+                .FilterChanged { value: move val }
+            }
+            if !s.sidebar_filter.is_empty() {
+                icon_button(mut v, "clear_filter", .Close, "", p, .Ghost, false, .ClearFilter)
+            }
+        }
+
+        // Main sidebar content
+        if s.sync.prompt_open {
+            draw_sync_prompt(s, p, ui_theme, mut v)
+        } else if s.sidebar_tab == .Bookmarks {
+            draw_bookmarks_list(s, p, ui_theme, mut v)
+        } else if s.active_docset is .Some(ds) {
+            draw_docset_contents_list(s, ds, p, mut v)
+        } else {
+            draw_docsets_list(s, p, ui_theme, mut v)
+        }
+    }
+}
+
+priv fn draw_docset_header(
+    s: posh_blood.state.AppState,
+    ds: posh_blood.bridge.DocsetContentsResult,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    v.row("docset_head", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        icon_button(mut v, "back_btn", .ArrowLeft, "", p, .Ghost, false, .CloseDocset)
+        v.text("ds_title", "${ds.docset.library_name} ${ds.docset.version}", v.style(ui.Style {
+            color: .Some(p.fg)
+            font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD)
+        }))
+        v.space()
+        v.text("ds_kind", ds.docset.display_kind, v.style(ui.Style {
+            bg: .Some(p.surface_alt)
+            color: .Some(p.fg_muted)
+            radius: 4.0
+            pad: ui.Insets.xy(6.0, 2.0)
+            font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        }))
+    }
+
+    if ds.sections.len() > 1u64 {
+        let labels = Vec.with_capacity<str>(ds.sections.len())
+        for i in 0..ds.sections.len() {
+            labels.push(ds.sections[i].label.clone())
+        }
+        ui.kit.tabs(mut v, "section_tabs", labels.view_of(), s.active_section, .Underline, ui_theme) { ix =>
+            .SelectDocsetSection { index: ix }
+        }
+    }
+}
+
+priv fn draw_sync_prompt(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt)
+        border: .Some(p.border)
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(14.0)
+    })
+    v.col("sync_prompt", ui.Box { h: .Hug, gap: 10.0, style: card_st }) { mut v =>
+        v.text("sp_msg", "No docsets found for this project.", v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(12.5, ui.FACE_REGULAR) }))
+        v.text("sp_ask", "Sync docsets now?", v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+        v.row("sp_actions", ui.Box { h: .Hug, gap: 8.0 }) { mut v =>
+            let yes_kind: ui.kit.ButtonKind = if s.sync.prompt_yes_selected { .Primary } else { .Secondary }
+            let no_kind: ui.kit.ButtonKind = if !s.sync.prompt_yes_selected { .Primary } else { .Secondary }
+            ui.kit.button(mut v, "sp_yes", "Yes", ui.kit.ButtonStyle { kind: yes_kind, size: .Sm }, ui_theme, .StartSync)
+            ui.kit.button(mut v, "sp_no", "No", ui.kit.ButtonStyle { kind: no_kind, size: .Sm }, ui_theme, .SyncPromptDismiss)
+        }
+    }
+}
+
+priv fn draw_docsets_list(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    if !s.project_load_error.is_empty() {
+        draw_empty_sidebar(p, "Documentation could not be loaded.", s.project_load_error, mut v)
+        return
+    }
+    if s.docsets.len() == 0u64 {
+        let detail = if s.total_libraries == 0u64 {
+            "No Ruby or gems were found in Gemfile.lock."
+        } else if s.sync.attempted {
+            "No documentation is currently available for this project. Click Sync to try again later."
+        } else {
+            "No docsets found for this project. Click Sync when you're ready."
+        }
+        draw_empty_sidebar(p, "No docsets installed", detail, mut v)
+        return
+    }
+
+    let indices = s.filtered_docset_indices()
+    if indices.len() == 0u64 {
+        draw_empty_sidebar(p, "No matching docsets", "Clear filter to see all installed libraries.", mut v)
+        return
+    }
+
+    let row_normal = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 6.0)
+        radius: 6.0
+        hover_bg: .Some(p.surface_alt)
+    })
+    let row_selected = v.style(ui.Style {
+        bg: .Some(p.selection_bg)
+        border: .Some(p.accent)
+        border_w: 1.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        radius: 6.0
+    })
+    let name_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) })
+    let ver_st = v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.5, ui.FACE_TABULAR_MONO) })
+
+    let kind_api_st = v.style(ui.Style {
+        bg: .Some(p.surface_alt)
+        color: .Some(p.fg_muted)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 2.0)
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+    })
+    let kind_guide_st = v.style(ui.Style {
+        bg: .Some(p.info_bg)
+        color: .Some(p.accent)
+        radius: 4.0
+        pad: ui.Insets.xy(5.0, 2.0)
+        font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+    })
+
+    v.scroll("docsets_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for pos in 0..indices.len() {
+            let idx = indices[pos]
+            let ds = s.docsets[idx]
+            let st = if pos == s.docset_selected { row_selected } else { row_normal }
+            v.row_ix(idx, ui.Box { h: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.OpenDocset { index: idx })
+                v.text("k", ds.display_kind, if ds.is_guide { kind_guide_st } else { kind_api_st })
+                v.text("n", ds.library_name, name_st)
+                v.space()
+                v.text("v", ds.version, ver_st)
+            }
+        }
+    }
+}
+
+priv fn draw_docset_contents_list(
+    s: posh_blood.state.AppState,
+    ds: posh_blood.bridge.DocsetContentsResult,
+    p: Palette,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    let items = s.current_section_items()
+    let indices = s.filtered_content_indices()
+    if indices.len() == 0u64 {
+        draw_empty_sidebar(p, "No matching items", "Try another filter or switch category tabs.", mut v)
+        return
+    }
+    let row_normal = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 5.0)
+        radius: 6.0
+        hover_bg: .Some(p.surface_alt)
+    })
+    let row_selected = v.style(ui.Style {
+        bg: .Some(p.selection_bg)
+        border: .Some(p.accent)
+        border_w: 1.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        radius: 6.0
+    })
+    let title_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let sub_st = v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+    let is_guide = ds.docset.is_guide
+
+    v.scroll("contents_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for pos in 0..indices.len() {
+            let idx = indices[pos]
+            let item = items[idx]
+            let st = if pos == s.content_selected { row_selected } else { row_normal }
+            v.col_ix(idx, ui.Box { h: .Hug, gap: 1.0, style: st }) { mut v =>
+                v.on_click(.OpenDocumentItem { index: idx })
+                v.text("t", item.title, title_st)
+                if !is_guide && !item.subtitle.is_empty() {
+                    v.text("s", item.subtitle, sub_st)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_bookmarks_list(
+    s: posh_blood.state.AppState,
+    p: Palette,
+    ui_theme: ui.tokens.Theme,
+    mut v: ui.View<posh_blood.state.Msg>,
+) {
+    if !s.bookmarks_loaded {
+        draw_empty_sidebar(p, "Loading bookmarks...", "", mut v)
+        return
+    }
+    if s.bookmark_items.len() == 0u64 {
+        draw_empty_sidebar(p, "No bookmarks yet.", "Press `b` in a document list, search results, or while reading to add one.", mut v)
+        return
+    }
+    let indices = s.filtered_bookmark_indices()
+    if indices.len() == 0u64 {
+        draw_empty_sidebar(p, "No matching bookmarks", "Clear filter to see all saved bookmarks.", mut v)
+        return
+    }
+
+    let row_normal = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 6.0)
+        radius: 6.0
+        hover_bg: .Some(p.surface_alt)
+    })
+    let row_selected = v.style(ui.Style {
+        bg: .Some(p.selection_bg)
+        border: .Some(p.accent)
+        border_w: 1.0
+        pad: ui.Insets.xy(8.0, 6.0)
+        radius: 6.0
+    })
+    let title_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(12.5, ui.FACE_MEDIUM) })
+    let meta_st = v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.0, ui.FACE_REGULAR) })
+
+    v.scroll("bookmarks_scroll", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        for pos in 0..indices.len() {
+            let idx = indices[pos]
+            let bm = s.bookmark_items[idx]
+            let st = if pos == s.bookmark_selected { row_selected } else { row_normal }
+            let meta = if bm.status == "available" {
+                bm.library_name.clone()
+            } else if bm.status == "error" {
+                "${bm.library_name} - error"
+            } else {
+                "${bm.library_name} - unavailable"
+            }
+            v.row_ix(idx, ui.Box { h: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+                v.on_click(.OpenBookmarkItem { index: idx })
+                v.col("bm_txt", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { mut v =>
+                    v.text("t", bm.title, title_st)
+                    v.text("m", meta, meta_st)
+                }
+                icon_button(mut v, "rm", .Close, "", p, .Ghost, false, .PromptRemoveBookmark { index: idx })
+            }
+        }
+    }
+}
+
+priv fn draw_empty_sidebar(p: Palette, heading: str, body: str, mut v: ui.View<posh_blood.state.Msg>) {
+    v.col("empty", ui.Box { h: .Hug, gap: 6.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.text("eh", heading, v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD) }))
+        if !body.is_empty() {
+            v.text("eb", body, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(12.0, ui.FACE_REGULAR) }))
+        }
+    }
+}

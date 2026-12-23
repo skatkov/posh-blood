@@ -1,0 +1,260 @@
+/// Pure-Blood Ruby/ERB/Gemfile syntax tokenizer emitting `syntax.Span` tokens,
+/// plus unified dispatch to `pkg/syntax` for non-Ruby languages.
+namespace posh_blood.markdown
+
+pub fn is_ruby_language(info: str) -> bool {
+    let lang = first_info_word(info)
+    lang == "ruby" || lang == "rb" || lang == "erb" || lang == "rhtml"
+        || lang == "gemfile" || lang == "rake" || lang == "gemspec" || lang == "ru"
+}
+
+pub fn first_info_word(info: str) -> str {
+    let trimmed = info.trim()
+    let bytes: [u8] = trimmed
+    let end: u64 = 0u64
+    while end < bytes.len() && bytes[end] != ' ' && bytes[end] != '\t' && bytes[end] != '{' {
+        end += 1u64
+    }
+    let sub = trimmed[0u64..end].clone()
+    ascii_lower(sub)
+}
+
+pub fn ascii_lower(s: str) -> str from {} {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let bytes: [u8] = s
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Highlights one line of code for `language`, appending spans into `out`.
+pub fn highlight_code_line(language: str, line: str, mut out: Vec<syntax.Span>) {
+    out.clear()
+    if line.is_empty() { return }
+    if is_ruby_language(language) {
+        lex_ruby_line(line, mut out)
+        return
+    }
+    let word = first_info_word(language)
+    if word.is_empty() {
+        out.push(syntax.Span { start: 0u64, end: line.len(), tone: .Plain })
+        return
+    }
+    let lexer = syntax.start(word)
+    syntax.lex_line(mut lexer, line, mut out)
+}
+
+/// Highlights an entire fenced code block line-by-line (preserving cross-line lexer state for `pkg/syntax`).
+pub fn highlight_code_block(language: str, code: str) -> Vec<Vec<syntax.Span>> {
+    let lines = code.lines()
+    let all = Vec.with_capacity<Vec<syntax.Span>>(lines.len())
+    let ruby = is_ruby_language(language)
+    let word = first_info_word(language)
+    let lexer = if ruby || word.is_empty() { syntax.start("plain") } else { syntax.start(word) }
+    let i: u64 = 0u64
+    while i < lines.len() {
+        let spans: Vec<syntax.Span> = []
+        if ruby {
+            lex_ruby_line(lines[i], mut spans)
+        } else if !word.is_empty() {
+            syntax.lex_line(mut lexer, lines[i], mut spans)
+        } else if !lines[i].is_empty() {
+            spans.push(syntax.Span { start: 0u64, end: lines[i].len(), tone: .Plain })
+        }
+        all.push(move spans)
+        i += 1u64
+    }
+    all
+}
+
+/// Zero-C line-oriented Ruby / ERB syntax lexer emitting `syntax.Span` runs.
+pub fn lex_ruby_line(line: str, mut out: Vec<syntax.Span>) {
+    let bytes: [u8] = line
+    let n = bytes.len()
+    let i: u64 = 0u64
+    let expect_def_name = false
+    while i < n {
+        let b = bytes[i]
+        // Whitespace
+        if b == ' ' || b == '\t' {
+            let start = i
+            while i < n && (bytes[i] == ' ' || bytes[i] == '\t') { i += 1u64 }
+            out.push(syntax.Span { start, end: i, tone: .Space })
+            continue
+        }
+        // ERB delimiters <% <%= %>
+        if b == '<' && i + 1u64 < n && bytes[i + 1u64] == '%' {
+            let start = i
+            i += 2u64
+            if i < n && (bytes[i] == '=' || bytes[i] == '-' || bytes[i] == '#') { i += 1u64 }
+            out.push(syntax.Span { start, end: i, tone: .Keyword })
+            expect_def_name = false
+            continue
+        }
+        if b == '%' && i + 1u64 < n && bytes[i + 1u64] == '>' {
+            out.push(syntax.Span { start: i, end: i + 2u64, tone: .Keyword })
+            i += 2u64
+            expect_def_name = false
+            continue
+        }
+        // Line comment #...
+        if b == '#' {
+            out.push(syntax.Span { start: i, end: n, tone: .Comment })
+            return
+        }
+        // Quoted strings ("..." or '...')
+        if b == '"' || b == '\'' {
+            let start = i
+            let quote = b
+            i += 1u64
+            while i < n {
+                if bytes[i] == '\\' && i + 1u64 < n {
+                    i += 2u64
+                    continue
+                }
+                if bytes[i] == quote {
+                    i += 1u64
+                    break
+                }
+                i += 1u64
+            }
+            out.push(syntax.Span { start, end: i, tone: .StringLit })
+            expect_def_name = false
+            continue
+        }
+        // Symbols (:foo, :foo?, :foo!) — not :: scope operator
+        if b == ':' && i + 1u64 < n && is_ident_start(bytes[i + 1u64]) {
+            let start = i
+            i += 1u64
+            while i < n && is_ident_cont(bytes[i]) { i += 1u64 }
+            if i < n && (bytes[i] == '?' || bytes[i] == '!') { i += 1u64 }
+            out.push(syntax.Span { start, end: i, tone: .Constant })
+            expect_def_name = false
+            continue
+        }
+        // Instance / class variables (@foo, @@foo)
+        if b == '@' && i + 1u64 < n && (is_ident_start(bytes[i + 1u64]) || bytes[i + 1u64] == '@') {
+            let start = i
+            i += 1u64
+            if i < n && bytes[i] == '@' { i += 1u64 }
+            while i < n && is_ident_cont(bytes[i]) { i += 1u64 }
+            out.push(syntax.Span { start, end: i, tone: .Property })
+            expect_def_name = false
+            continue
+        }
+        // Global variables ($foo, $1, $!)
+        if b == '$' && i + 1u64 < n {
+            let start = i
+            i += 1u64
+            if is_ident_start(bytes[i]) {
+                while i < n && is_ident_cont(bytes[i]) { i += 1u64 }
+            } else {
+                i += 1u64
+            }
+            out.push(syntax.Span { start, end: i, tone: .Variable })
+            expect_def_name = false
+            continue
+        }
+        // Numbers (decimal, hex, underscores, floats)
+        if b >= '0' && b <= '9' {
+            let start = i
+            i += 1u64
+            while i < n && (is_num_cont(bytes[i]) || (bytes[i] == '.' && i + 1u64 < n && bytes[i + 1u64] >= '0' && bytes[i + 1u64] <= '9')) {
+                i += 1u64
+            }
+            out.push(syntax.Span { start, end: i, tone: .Number })
+            expect_def_name = false
+            continue
+        }
+        // Identifiers, constants, keywords, keyword args (foo:)
+        if is_ident_start(b) {
+            let start = i
+            let starts_upper = b >= 'A' && b <= 'Z'
+            while i < n && is_ident_cont(bytes[i]) { i += 1u64 }
+            if i < n && (bytes[i] == '?' || bytes[i] == '!') { i += 1u64 }
+            let word = line[start..i]
+            // Keyword argument label `name:` (not `::`)
+            if i < n && bytes[i] == ':' && (i + 1u64 >= n || bytes[i + 1u64] != ':') {
+                i += 1u64
+                out.push(syntax.Span { start, end: i, tone: .Constant })
+                expect_def_name = false
+                continue
+            }
+            let tone = if expect_def_name {
+                expect_def_name = false
+                syntax.Tone.Function
+            } else if is_ruby_keyword(word) {
+                if word == "def" { expect_def_name = true }
+                syntax.Tone.Keyword
+            } else if is_ruby_literal(word) {
+                syntax.Tone.Constant
+            } else if starts_upper {
+                syntax.Tone.Type
+            } else if i < n && bytes[i] == '(' {
+                syntax.Tone.Function
+            } else {
+                syntax.Tone.Plain
+            }
+            out.push(syntax.Span { start, end: i, tone })
+            continue
+        }
+        // Multi-char operators :: => -> == != <= >= && || << >>
+        if b == ':' && i + 1u64 < n && bytes[i + 1u64] == ':' {
+            out.push(syntax.Span { start: i, end: i + 2u64, tone: .Operator })
+            i += 2u64
+            continue
+        }
+        if is_punct(b) {
+            out.push(syntax.Span { start: i, end: i + 1u64, tone: .Punctuation })
+            i += 1u64
+            if b != '.' { expect_def_name = false }
+            continue
+        }
+        out.push(syntax.Span { start: i, end: i + 1u64, tone: .Operator })
+        i += 1u64
+        expect_def_name = false
+    }
+}
+
+priv fn is_ident_start(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+priv fn is_ident_cont(b: u8) -> bool {
+    is_ident_start(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_num_cont(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        || b == '_' || b == 'x' || b == 'X' || b == 'b' || b == 'B' || b == 'o' || b == 'O'
+}
+
+priv fn is_punct(b: u8) -> bool {
+    b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}'
+        || b == ',' || b == '.' || b == ';'
+}
+
+priv fn is_ruby_literal(w: str) -> bool {
+    w == "true" || w == "false" || w == "nil" || w == "self" || w == "__FILE__" || w == "__LINE__"
+}
+
+priv fn is_ruby_keyword(w: str) -> bool {
+    w == "alias" || w == "and" || w == "begin" || w == "break" || w == "case"
+        || w == "class" || w == "def" || w == "defined?" || w == "do" || w == "else"
+        || w == "elsif" || w == "end" || w == "ensure" || w == "for" || w == "if"
+        || w == "in" || w == "module" || w == "next" || w == "not" || w == "or"
+        || w == "redo" || w == "rescue" || w == "retry" || w == "return" || w == "super"
+        || w == "then" || w == "undef" || w == "unless" || w == "until" || w == "when"
+        || w == "while" || w == "yield" || w == "require" || w == "require_relative"
+        || w == "include" || w == "extend" || w == "prepend" || w == "attr_reader"
+        || w == "attr_writer" || w == "attr_accessor" || w == "private" || w == "protected"
+        || w == "public" || w == "raise" || w == "lambda" || w == "proc"
+}

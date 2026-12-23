@@ -1,0 +1,475 @@
+/// Headless GPU-free UI scene tests verifying full POSH TUI + desktop parity through `ui.Scene`.
+namespace posh_blood.ui
+
+priv fn scene_step(mut sc: ui.Scene<posh_blood.state.Msg>, state: posh_blood.state.AppState, mut sh: ui.FakeShell) {
+    let _ = sc.step_with(state, mut sh, ui.OutlineText {}, draw_workspace)
+}
+
+priv fn scene_on(
+    mut state: posh_blood.state.AppState,
+    move msg: posh_blood.state.Msg,
+    move cmds: ui.Cmds<posh_blood.state.Msg>,
+) -> ui.Cmds<posh_blood.state.Msg> {
+    state.update(move msg, mut cmds)
+    cmds
+}
+
+priv fn press_key(
+    mut sc: ui.Scene<posh_blood.state.Msg>,
+    mut state: posh_blood.state.AppState,
+    key: ui.KeyIn,
+    mods: ui.Mods,
+) {
+    sc.input_with(mut state, .Key { key, mods }, draw_workspace, scene_on)
+}
+
+priv fn sample_project_result() -> posh_blood.bridge.ProjectOpenResult {
+    posh_blood.bridge.ProjectOpenResult {
+        project_dir: "/tmp/demo"
+        project_name: "demo"
+        ruby_version: "3.4.2"
+        total_libraries: 2u64
+        docsets: [
+            posh_blood.bridge.DocsetInfo {
+                library_type: "gem"
+                library_name: "rails"
+                version: "8.0.0"
+                kind: "api"
+                display_kind: "api"
+                docset_path: "/tmp/rails.api"
+                is_guide: false
+            }
+            posh_blood.bridge.DocsetInfo {
+                library_type: "ruby"
+                library_name: "ruby"
+                version: "3.4.2"
+                kind: "api"
+                display_kind: "api"
+                docset_path: "/tmp/ruby.api"
+                is_guide: false
+            }
+        ]
+        git_libraries: []
+        has_installed_docs: true
+        prompt_sync: false
+    }
+}
+
+priv fn sample_doc_result() -> posh_blood.bridge.DocumentOpenResult {
+    let md_src = "# String\n\nRuby strings hold UTF-8 bytes.\n\n## Methods\n\nSee [Array](Array.md#top) and [Ruby](https://ruby-lang.org).\n\n```ruby\nclass Demo\n  def greet(name)\n    \"Hello #{name}\"\n  end\nend\n```\n\n## Details\n\nAnother ruby mention here.\n"
+    posh_blood.bridge.DocumentOpenResult {
+        ref: "ruby 3.4.2 / String.md"
+        library_type: "ruby"
+        library_name: "ruby"
+        version: "3.4.2"
+        docset_kind: "api"
+        relative_path: "String.md"
+        title: "String"
+        fragment: ""
+        markdown: move md_src
+        has_outline: true
+        headings: [
+            posh_blood.bridge.DocumentHeading { id: "string", title: "String", level: 1u64, depth: 0u64, branch: "", source_line: 1u64 }
+            posh_blood.bridge.DocumentHeading { id: "methods", title: "Methods", level: 2u64, depth: 1u64, branch: "├─ ", source_line: 5u64 }
+            posh_blood.bridge.DocumentHeading { id: "details", title: "Details", level: 2u64, depth: 1u64, branch: "└─ ", source_line: 17u64 }
+        ]
+        targets: [
+            posh_blood.bridge.DocumentTarget { ids: ["string"], source_line: 1u64, heading_index: 0i64 }
+            posh_blood.bridge.DocumentTarget { ids: ["methods"], source_line: 5u64, heading_index: 1i64 }
+            posh_blood.bridge.DocumentTarget { ids: ["details"], source_line: 17u64, heading_index: 2i64 }
+        ]
+        images: []
+        bookmark: posh_blood.bridge.DocumentBookmarkInfo { enabled: true, bookmarked: false, error: "" }
+    }
+}
+
+test "headless workspace renders docsets, handles Vim navigation, and protects active text inputs" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.bootstrap()
+    // Simulate hello + project/open responses
+    state.apply_wire_event(.ResponseOk {
+        id: 1u64
+        raw_result: std.json.encode(posh_blood.bridge.HelloResult {
+            protocol_version: 1u64
+            posh_version: "0.46.0"
+            docsets_host: "https://trove.poshtui.com"
+            capabilities: posh_blood.bridge.Capabilities { sync: true, images: true, bookmarks: true, cancel: true }
+        })
+    }, mut cmds)
+    state.apply_wire_event(.ResponseOk {
+        id: 2u64
+        raw_result: std.json.encode(sample_project_result())
+    }, mut cmds)
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(256u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    assert state.project_name == "demo"
+    assert state.docsets.len() == 2u64
+    assert state.docset_selected == 0u64
+
+    // Vim `j` moves selection down in docsets list
+    press_key(mut sc, mut state, .Char { ch: 'j' }, ui.Mods {})
+    assert state.docset_selected == 1u64
+
+    // `f` activates sidebar filter input
+    press_key(mut sc, mut state, .Char { ch: 'f' }, ui.Mods {})
+    assert state.active_input == .SidebarFilter
+    scene_step(mut sc, state, mut sh)
+
+    // While SidebarFilter is focused, typing `q` and `j` enters text into filter_box without quitting!
+    press_key(mut sc, mut state, .Char { ch: 'q' }, ui.Mods {})
+    assert !state.confirm_quit
+    press_key(mut sc, mut state, .Char { ch: 'j' }, ui.Mods {})
+    assert state.sidebar_filter == "qj"
+
+    // `Esc` clears filter and restores normal shortcut mode
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert state.active_input == .None
+    assert state.sidebar_filter == ""
+
+    // Theme toggle switches Dark -> Light and re-renders cleanly
+    state.update(.ToggleTheme, mut cmds)
+    assert state.theme == .Light
+    scene_step(mut sc, state, mut sh)
+}
+
+test "headless reader renders Markdown, Ruby code, outline jump, find n/N, copy ref, and history" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.project_name = "demo"
+    state.active_pane = .Reader
+
+    state.request_open_document(posh_blood.state.DocLocation {
+        library_type: "ruby"
+        library_name: "ruby"
+        version: "3.4.2"
+        docset_kind: "api"
+        path: "String.md"
+        fragment: ""
+    }, true)
+    state.effects.clear()
+    state.apply_wire_event(.ResponseOk {
+        id: 1u64
+        raw_result: std.json.encode(sample_doc_result())
+    }, mut cmds)
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(512u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    assert state.current_doc.is_some()
+    assert state.parsed_doc.blocks.len() >= 5u64
+
+    // Outline jump scrolls down to heading #2 ("Details")
+    state.update(.JumpToHeading { index: 2u64 }, mut cmds)
+    assert state.active_heading == 2u64
+    assert state.reader_scroll_y > 0.0
+    scene_step(mut sc, state, mut sh)
+
+    // In-document find highlights matching blocks and cycles n / N
+    state.update(.OpenFind, mut cmds)
+    state.update(.FindQueryChanged { value: "ruby" }, mut cmds)
+    assert state.find.match_blocks.len() >= 2u64
+    state.update(.FindSubmit, mut cmds)
+    assert state.active_input == .None
+    scene_step(mut sc, state, mut sh)
+
+    let first_cur = state.find.current
+    press_key(mut sc, mut state, .Char { ch: 'n' }, ui.Mods {})
+    assert state.find.current != first_cur
+    press_key(mut sc, mut state, .Char { ch: 'p' }, ui.Mods {})
+    assert state.find.current == first_cur
+
+    // Copy Ref emits clipboard side effect
+    state.effects.clear()
+    state.update(.CopyRef, mut cmds)
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] is .CopyClipboard { text: "ruby 3.4.2 / String.md", .. }
+
+    // Block selection + CopySelection extracts clean plain text
+    state.effects.clear()
+    state.update(.SelectBlock { block_index: 0u64, extend: false }, mut cmds)
+    state.update(.SelectBlock { block_index: 1u64, extend: true }, mut cmds)
+    state.update(.CopySelection, mut cmds)
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] is .CopyClipboard { .. }
+
+    // External URL link emits OpenExternalUrl effect
+    state.effects.clear()
+    state.update(.ClickLink { destination: "https://ruby-lang.org" }, mut cmds)
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] is .OpenExternalUrl { url: "https://ruby-lang.org" }
+
+    // Toggle Outline hides and re-shows the outline pane
+    press_key(mut sc, mut state, .Tab, ui.Mods {})
+    assert !state.outline_visible
+    scene_step(mut sc, state, mut sh)
+}
+
+test "headless search cancel, bookmark flush on quit, and streaming sync modal" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.project_name = "demo"
+    state.docsets = sample_project_result().docsets
+    state.current_doc = .Some(sample_doc_result())
+
+    // Open search, fire debounce, then type again -> emits $/cancelRequest for previous search
+    state.update(.OpenGlobalSearch, mut cmds)
+    state.update(.SearchQueryChanged { value: "arr" }, mut cmds)
+    let g1 = state.search.debounce_gen
+    state.effects.clear()
+    state.update(.SearchDebounceFired { gen: g1 }, mut cmds)
+    assert state.search.in_flight_id.is_some()
+    let req_id = state.search.in_flight_id ?? 0u64
+    state.effects.clear()
+    state.update(.SearchQueryChanged { value: "array" }, mut cmds)
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] == .BridgeCancel { target_id: req_id }
+    state.update(.CloseSearch, mut cmds)
+
+    // Render live 3-stage sync progress modal
+    state.update(.StartSync, mut cmds)
+    assert state.sync.syncing
+    state.apply_wire_event(.SyncProgress {
+        progress: posh_blood.bridge.SyncProgressParams {
+            sync_id: 1u64
+            stage: 1u64
+            stage_name: "download"
+            title: "Download [1/2]"
+            done: false
+            stages: [
+                posh_blood.bridge.SyncStageInfo { id: "check", title: "Check", active: false, done: true }
+                posh_blood.bridge.SyncStageInfo { id: "download", title: "Download [1/2]", active: true, done: false }
+                posh_blood.bridge.SyncStageInfo { id: "import", title: "Import", active: false, done: false }
+            ]
+        }
+    }, mut cmds)
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(256u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    state.apply_wire_event(.SyncFinished {
+        finished: posh_blood.bridge.SyncFinishedParams {
+            sync_id: 1u64
+            cancelled: false
+            coverage: .Some(posh_blood.bridge.SyncCoverage { total: 2u64, covered: 2u64, local: 0u64, to_sync: 2u64, unavailable: 0u64 })
+            unavailable_libraries: .None
+            warning: ""
+            error: ""
+        }
+    }, mut cmds)
+    assert !state.sync.syncing
+    assert state.status.tone == .Success
+
+    // Start an in-flight bookmark write, then RequestQuit + ConfirmQuit: must wait until write completes!
+    state.effects.clear()
+    state.update(.ToggleBookmarkCurrentDoc, mut cmds)
+    assert state.bookmarks.pending()
+    let bm_req_id = state.next_req_id - 1u64
+
+    let quit_cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.update(.RequestQuit, mut quit_cmds)
+    assert state.confirm_quit
+    scene_step(mut sc, state, mut sh)
+
+    state.update(.ConfirmQuit, mut quit_cmds)
+    assert state.bookmarks.quitting
+    assert quit_cmds.is_empty()
+
+    // Completing the bookmark write triggers Cmds.quit()
+    state.apply_wire_event(.ResponseOk {
+        id: bm_req_id
+        raw_result: std.json.encode(posh_blood.bridge.BookmarksSetResult { bookmarked: true })
+    }, mut quit_cmds)
+    assert !quit_cmds.is_empty()
+}
+
+test "clicking Cancel button inside sync modal dispatches CancelSync even across rebuilds" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.project_name = "demo"
+    state.docsets = sample_project_result().docsets
+    state.update(.StartSync, mut cmds)
+    state.apply_wire_event(.ResponseOk {
+        id: 1u64
+        raw_result: std.json.encode(posh_blood.bridge.SyncStartResult { sync_id: 7u64 })
+    }, mut cmds)
+    state.apply_wire_event(.SyncProgress {
+        progress: posh_blood.bridge.SyncProgressParams {
+            sync_id: 7u64
+            stage: 0u64
+            stage_name: "check"
+            title: "Check coverage [17/204]: addressable 2.9.0"
+            done: false
+            stages: [
+                posh_blood.bridge.SyncStageInfo { id: "check", title: "Check coverage [17/204]: addressable 2.9.0", active: true, done: false }
+                posh_blood.bridge.SyncStageInfo { id: "download", title: "Download", active: false, done: false }
+                posh_blood.bridge.SyncStageInfo { id: "import", title: "Import", active: false, done: false }
+            ]
+        }
+    }, mut cmds)
+    state.effects.clear()
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(512u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    let btn_id = ui.key("root").child("sync_dialog").child("center").child("card").child("sync_foot").child("cancel_sync")
+    let rect = match sc.rect_of(btn_id) {
+        .Some(r) => r
+        .None => {
+            assert false
+            ui.Rect.zero()
+        }
+    }
+    assert rect.w > 10.0 && rect.h > 10.0
+
+    let cx = rect.x + rect.w * 0.5
+    let cy = rect.y + rect.h * 0.5
+    // Pointer must pick cancel_sync, not scrim or card!
+    let picked = sc.pick(.Control, cx, cy)
+    assert picked is .Some(p) && p.target.owner.key == btn_id.bits
+
+    // Move + Down, then stream a very long progress title mid-click: button must NOT jump vertically!
+    sc.input_with(mut state, .Move { x: cx, y: cy }, draw_workspace, scene_on)
+    sc.input_with(mut state, .Down { x: cx, y: cy }, draw_workspace, scene_on)
+    state.apply_wire_event(.SyncProgress {
+        progress: posh_blood.bridge.SyncProgressParams {
+            sync_id: 7u64
+            stage: 0u64
+            stage_name: "check"
+            title: "Check coverage [138/204]: very_long_action_text_trix_activestorage_extension 8.1.4.1"
+            done: false
+            stages: [
+                posh_blood.bridge.SyncStageInfo { id: "check", title: "Check coverage [138/204]: very_long_action_text_trix_activestorage_extension 8.1.4.1", active: true, done: false }
+                posh_blood.bridge.SyncStageInfo { id: "download", title: "Download", active: false, done: false }
+                posh_blood.bridge.SyncStageInfo { id: "import", title: "Import", active: false, done: false }
+            ]
+        }
+    }, mut cmds)
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    let rect_after = sc.rect_of(btn_id) ?? ui.Rect.zero()
+    assert rect_after.y == rect.y
+
+    sc.input_with(mut state, .Up { x: cx, y: cy }, draw_workspace, scene_on)
+
+    assert state.sync.canceling
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] is .BridgeRequest { method: "sync/cancel", .. }
+
+    // Re-rendering in canceling state succeeds cleanly and sync/finished closes the modal
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    state.apply_wire_event(.SyncFinished {
+        finished: posh_blood.bridge.SyncFinishedParams {
+            sync_id: 7u64
+            cancelled: true
+            coverage: .None
+            unavailable_libraries: .None
+            warning: ""
+            error: ""
+        }
+    }, mut cmds)
+    assert !state.sync.syncing && !state.sync.canceling
+    assert state.status.tone == .Warn
+    assert state.status.message == "Sync canceled"
+}
+
+test "search and modal dialogs receive keyboard shortcuts inside their overlay scopes" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.project_name = "demo"
+    state.docsets = sample_project_result().docsets
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(512u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    // 1. Open search via Ctrl+K / Cmd+K and populate 3 results
+    press_key(mut sc, mut state, .Char { ch: 'k' }, ui.Mods { cmd: true })
+    assert state.search.open && state.search.editing
+    scene_step(mut sc, state, mut sh)
+
+    // Typing updates search query while editing
+    press_key(mut sc, mut state, .Char { ch: 's' }, ui.Mods {})
+    assert state.search.query == "s"
+    let gen = state.search.debounce_gen
+    state.update(.SearchDebounceFired { gen }, mut cmds)
+    let req_id = state.search.in_flight_id ?? 0u64
+    state.apply_wire_event(.ResponseOk {
+        id: req_id
+        raw_result: std.json.encode(posh_blood.bridge.SearchQueryResult {
+            scope_title: "Search all libraries"
+            results: [
+                posh_blood.bridge.SearchHit { name: "String", type: "Class", path: "String.md", library_type: "ruby", library_name: "ruby", version: "3.4.2", docset_kind: "api" }
+                posh_blood.bridge.SearchHit { name: "String#split", type: "Method", path: "String.md#split", library_type: "ruby", library_name: "ruby", version: "3.4.2", docset_kind: "api" }
+                posh_blood.bridge.SearchHit { name: "Symbol", type: "Class", path: "Symbol.md", library_type: "ruby", library_name: "ruby", version: "3.4.2", docset_kind: "api" }
+            ]
+        })
+    }, mut cmds)
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+
+    // Down arrow inside search modal moves from input editing -> results selection
+    press_key(mut sc, mut state, .Down, ui.Mods {})
+    assert !state.search.editing
+    assert state.search.selected == 0u64
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+
+    // Down / j / Up / k navigate search results
+    press_key(mut sc, mut state, .Down, ui.Mods {})
+    assert state.search.selected == 1u64
+    press_key(mut sc, mut state, .Char { ch: 'j' }, ui.Mods {})
+    assert state.search.selected == 2u64
+    press_key(mut sc, mut state, .Up, ui.Mods {})
+    assert state.search.selected == 1u64
+    press_key(mut sc, mut state, .Char { ch: 'k' }, ui.Mods {})
+    assert state.search.selected == 0u64
+
+    // `/` returns to editing the search query
+    press_key(mut sc, mut state, .Char { ch: '/' }, ui.Mods {})
+    assert state.search.editing
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+
+    // Escape closes search modal even while editing input is focused!
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert !state.search.open
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+
+    // 2. Escape cancels an active sync modal via keyboard
+    state.update(.StartSync, mut cmds)
+    state.effects.clear()
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert state.sync.canceling
+    assert state.effects.len() == 1u64
+    assert state.effects[0u64] is .BridgeRequest { method: "sync/cancel", .. }
+
+    // 3. Escape dismisses the sync error modal via keyboard
+    state.sync.fail_with("Monthly free limit reached")
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert state.sync.error_dialog.is_empty()
+
+    // 4. Escape dismisses the quit confirmation modal via keyboard
+    state.update(.RequestQuit, mut cmds)
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert !state.confirm_quit
+}

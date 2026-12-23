@@ -1,0 +1,198 @@
+namespace posh_blood.state
+
+test "status banner expires only matching ID" {
+    let b = StatusBanner.new()
+    assert b.is_empty()
+    let id1 = b.set(.Success, "Added to bookmarks")
+    assert b.badge() == "OKAY!"
+    assert !b.is_empty()
+    let id2 = b.set(.Error, "Anchor not found: #foo")
+    assert b.badge() == "ERROR"
+    b.clear_expired(id1)
+    assert !b.is_empty()
+    b.clear_expired(id2)
+    assert b.is_empty()
+}
+
+test "navigation history supports back, forward, truncation, and collapse" {
+    let h = NavigationHistory.new()
+    assert !h.can_go_back() && !h.can_go_forward()
+
+    let a = DocLocation { library_type: "gem", library_name: "rails", docset_kind: "api", path: "A.md" }
+    let b = DocLocation { library_type: "gem", library_name: "rails", docset_kind: "api", path: "B.md" }
+    let c = DocLocation { library_type: "gem", library_name: "rails", docset_kind: "api", path: "C.md" }
+
+    h.push(a.clone())
+    h.push(b.clone())
+    assert h.can_go_back() && !h.can_go_forward()
+    assert h.go_back() == .Some(a.clone())
+    assert !h.can_go_back() && h.can_go_forward()
+    assert h.go_forward() == .Some(b.clone())
+    assert h.go_back() == .Some(a.clone())
+    // Pushing C from A drops B from forward history
+    h.push(c.clone())
+    assert !h.can_go_forward()
+    assert h.current() == .Some(c.clone())
+    // Esc collapse empties stack
+    h.clear()
+    assert h.current() is .None
+}
+
+test "bookmark session coalesces rapid toggles and delays quit until flushed" {
+    let s = BookmarkSession.new()
+    let key = BookmarkKey { library_type: "gem", library_name: "activerecord", docset_kind: "api", document_path: "ActiveRecord/Base.md" }
+
+    // First toggle queues write(true)
+    assert s.queue(key.clone(), true) == .Some(true)
+    assert s.pending()
+    assert s.resolve(key, false)
+
+    // Second rapid toggle while write is in flight queues locally without dispatching yet
+    assert s.queue(key.clone(), false) is .None
+    assert !s.resolve(key, true)
+
+    // Quit waits while write is pending
+    assert !s.request_quit()
+    assert s.quitting
+
+    // First write finishes -> emits WriteNext(false)
+    let act1 = s.finish(key.clone(), true, .None)
+    match move act1 {
+        .WriteNext { bookmarked, .. } => assert !bookmarked
+        _ => assert false
+    }
+    assert s.pending()
+
+    // Second write finishes -> completes and triggers deferred quit
+    let act2 = s.finish(key.clone(), false, .None)
+    match move act2 {
+        .Completed { message, is_error, should_quit } => {
+            assert message == "Removed from bookmarks"
+            assert !is_error
+            assert should_quit
+        }
+        _ => assert false
+    }
+    assert !s.pending()
+}
+
+test "search state supersedes stale responses and returns cancel IDs" {
+    let s = SearchState.new()
+    let _ = s.open_with_scope(.Global)
+    let (cancel1, gen1) = s.set_query("has")
+    assert cancel1 is .None
+    assert s.begin_request(gen1, 10u64)
+
+    // Typing another character returns cancel ID 10 and bumps gen
+    let (cancel2, gen2) = s.set_query("has_many")
+    assert cancel2 == .Some(10u64)
+    assert !s.begin_request(gen1, 11u64)
+    assert s.begin_request(gen2, 12u64)
+
+    // Stale response for id 10 is rejected
+    let stale = posh_blood.bridge.SearchQueryResult { scope_title: "Search all libraries" }
+    assert !s.apply_results(10u64, move stale)
+    // Matching response for id 12 is accepted
+    let fresh = posh_blood.bridge.SearchQueryResult {
+        scope_title: "Search all libraries"
+        results: [posh_blood.bridge.SearchHit { name: "has_many", type: "Method" }]
+    }
+    assert s.apply_results(12u64, move fresh)
+    assert s.results.len() == 1u64
+}
+
+test "sync state tracks progress stages and completion statuses" {
+    let s = SyncState.new()
+    s.begin()
+    assert s.syncing && s.attempted && s.stages.len() == 3u64
+    s.set_sync_id(4u64)
+    s.apply_progress(posh_blood.bridge.SyncProgressParams {
+        sync_id: 4u64
+        stage: 1u64
+        stage_name: "download"
+        title: "Download [1/2]"
+        done: false
+        stages: [
+            posh_blood.bridge.SyncStageInfo { id: "check", title: "Coverage: 2/2", done: true },
+            posh_blood.bridge.SyncStageInfo { id: "download", title: "Download [1/2]", active: true },
+            posh_blood.bridge.SyncStageInfo { id: "import", title: "Import" },
+        ]
+    })
+    assert s.stages[0u64].done && s.stages[1u64].active
+
+    let (tone, msg) = s.finish(posh_blood.bridge.SyncFinishedParams { sync_id: 4u64 }, 2u64)
+    assert tone == .Success
+    assert msg == "Sync process completed"
+    assert !s.syncing
+    assert s.error_dialog.is_empty()
+
+    s.begin()
+    let (err_tone, err_msg) = s.finish(posh_blood.bridge.SyncFinishedParams {
+        sync_id: 5u64
+        error: "Monthly free limit reached"
+    }, 2u64)
+    assert !s.syncing
+    assert err_tone == .Error
+    assert err_msg.contains("Monthly free limit reached")
+    assert s.error_dialog == "Monthly free limit reached"
+    s.dismiss_error()
+    assert s.error_dialog.is_empty()
+}
+
+test "sync cancel handles pre-start race, cancelled=false recovery, and RPC errors" {
+    // 1. Cancel requested BEFORE sync/start replies must re-dispatch sync/cancel with the real sync_id.
+    let app = AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<Msg>()
+    app.update(.StartSync, mut cmds)
+    assert app.sync.syncing && !app.sync.canceling
+    assert app.effects.len() == 1u64
+    let start_id = app.next_req_id - 1u64
+    app.effects.clear()
+
+    app.update(.CancelSync, mut cmds)
+    assert app.sync.canceling
+    assert app.effects.len() == 1u64
+    let early_cancel_id = app.next_req_id - 1u64
+    assert app.effects[0u64] is .BridgeRequest { method: "sync/cancel", .. }
+    app.effects.clear()
+
+    // Early sync/cancel raced ahead of sync/start and returned cancelled=false: stay canceling until sync/start replies!
+    app.apply_wire_event(.ResponseOk {
+        id: early_cancel_id
+        raw_result: std.json.encode(posh_blood.bridge.SyncCancelResult { cancelled: false })
+    }, mut cmds)
+    assert app.sync.syncing && app.sync.canceling
+
+    // Now sync/start replies with sync_id=9 -> must immediately send sync/cancel for sync_id=9!
+    app.apply_wire_event(.ResponseOk {
+        id: start_id
+        raw_result: std.json.encode(posh_blood.bridge.SyncStartResult { sync_id: 9u64 })
+    }, mut cmds)
+    assert app.sync.sync_id == .Some(9u64)
+    assert app.effects.len() == 1u64
+    let real_cancel_id = app.next_req_id - 1u64
+    assert app.effects[0u64] is .BridgeRequest { method: "sync/cancel", .. }
+    app.effects.clear()
+
+    // 2. If sync/cancel returns cancelled=false once sync_id is known, close modal cleanly instead of hanging.
+    app.apply_wire_event(.ResponseOk {
+        id: real_cancel_id
+        raw_result: std.json.encode(posh_blood.bridge.SyncCancelResult { cancelled: false })
+    }, mut cmds)
+    assert !app.sync.syncing && !app.sync.canceling
+    assert app.status.tone == .Warn
+    assert app.status.message == "Sync canceled"
+
+    // 3. If sync/cancel returns an RPC error, close modal cleanly instead of hanging.
+    app.update(.StartSync, mut cmds)
+    let s2_id = app.next_req_id - 1u64
+    app.apply_wire_event(.ResponseOk {
+        id: s2_id
+        raw_result: std.json.encode(posh_blood.bridge.SyncStartResult { sync_id: 10u64 })
+    }, mut cmds)
+    app.update(.CancelSync, mut cmds)
+    let c2_id = app.next_req_id - 1u64
+    app.apply_wire_event(.ResponseErr { id: c2_id, code: posh_blood.bridge.CODE_INTERNAL_ERROR, message: "boom" }, mut cmds)
+    assert !app.sync.syncing && !app.sync.canceling
+    assert app.status.tone == .Error
+}

@@ -1,0 +1,130 @@
+/// Global and docset-scoped live search overlay mirroring `posh/tui/search.go`.
+namespace posh_blood.ui
+
+pub fn draw_search_modal(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh_blood.state.Msg>) {
+    if !s.search.open { return }
+    let ui_theme = s.theme.to_ui_theme()
+
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.55))
+        overlay: true
+        blocks_input: true
+        pad: ui.Insets.xy(48.0, 44.0)
+    })
+    let modal_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border: .Some(p.accent)
+        border_w: 1.0
+        radius: 12.0
+        pad: ui.Insets.all(14.0)
+        clip_children: true
+        overlay: true
+        blocks_input: true
+    })
+    let input_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border: .Some(if s.search.editing { p.accent } else { p.border })
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 6.0)
+        color: .Some(p.fg)
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+
+    v.col("search_backdrop", ui.Box { w: .Fill, h: .Fill, align: .Center, style: backdrop_st }) { mut v =>
+        v.on_click(.CloseSearch)
+        v.col("search_modal", ui.Box { w: .Fixed { pt: 680.0 }, h: .Fixed { pt: 480.0 }, gap: 10.0, style: modal_st }) { mut v =>
+            v.describe_dialog()
+            bind_search_shortcuts(s, mut v)
+            // Header + scope toggle
+            v.row("sh", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { mut v =>
+                v.text("st", s.search.scope_title(), v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD) }))
+                v.space()
+                if s.active_docset.is_some() {
+                    let toggle_lbl = match s.search.scope {
+                        .Global => "Scope to current docset"
+                        .Docset { .. } => "Search all libraries"
+                    }
+                    ui.kit.button(mut v, "scope_btn", toggle_lbl, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, ui_theme, .SearchToggleScope)
+                }
+                ui.kit.button(mut v, "close_btn", "Esc", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, ui_theme, .CloseSearch)
+            }
+
+            // Live search text field
+            v.field("search_input", "Documentation text or Ruby symbol", s.search.query, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 34.0 }, style: input_st }) { move val =>
+                .SearchQueryChanged { value: move val }
+            }
+
+            if s.search.incomplete_index {
+                v.text("warn_idx", "Full-text results are incomplete. Some installed docs could not be indexed.", v.style(ui.Style {
+                    bg: .Some(p.warn_bg)
+                    color: .Some(p.warn)
+                    pad: ui.Insets.xy(10.0, 6.0)
+                    radius: 6.0
+                    font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                }))
+            }
+
+            // Results or empty state
+            if s.search.results.len() == 0u64 {
+                let msg = if !s.search.error_message.is_empty() {
+                    "Search failed: ${s.search.error_message}"
+                } else if s.search.query.trim().is_empty() {
+                    "Start typing to find matching Ruby symbols and documentation passages."
+                } else if !s.search.complete {
+                    "Searching documentation..."
+                } else {
+                    "No matches found. Try fewer words or a symbol name; run Sync if documentation is missing."
+                }
+                v.col("s_empty", ui.Box { h: .Fill, pad: ui.Insets.all(16.0) }) { mut v =>
+                    v.text("em", msg, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }))
+                }
+            } else {
+                let row_normal = v.style(ui.Style {
+                    pad: ui.Insets.xy(10.0, 8.0)
+                    radius: 6.0
+                    hover_bg: .Some(p.surface_alt)
+                })
+                let row_sel = v.style(ui.Style {
+                    bg: .Some(p.selection_bg)
+                    border: .Some(p.accent)
+                    border_w: 1.0
+                    pad: ui.Insets.xy(10.0, 8.0)
+                    radius: 6.0
+                })
+                let name_st = v.style(ui.Style { color: .Some(p.fg), font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD) })
+                let meta_st = v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) })
+                let prev_st = v.style(ui.Style { color: .Some(p.fg_subtle), font: ui.Font.sized(12.0, ui.FACE_REGULAR) })
+
+                v.scroll("search_results", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+                    for i in 0..s.search.results.len() {
+                        let hit = s.search.results[i]
+                        let st = if !s.search.editing && i == s.search.selected { row_sel } else { row_normal }
+                        v.col_ix(i, ui.Box { h: .Hug, gap: 2.0, style: st }) { mut v =>
+                            v.on_click(.SearchOpenIndex { index: i })
+                            v.row("top", ui.Box { h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+                                v.text("nm", hit.name, name_st)
+                                v.space()
+                                if !hit.type.is_empty() {
+                                    ui.kit.badge(mut v, "tp", hit.type, .Neutral, ui_theme)
+                                }
+                            }
+                            v.text("meta", "${hit.library_name} ${hit.version} ${hit.docset_kind}", meta_st)
+                            if !hit.preview.is_empty() {
+                                v.text("pv", hit.preview, prev_st)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Footer hints
+            v.row("sf", ui.Box { h: .Hug, gap: 10.0 }) { mut v =>
+                let count_txt = if s.search.complete { "${s.search.results.len()} results" } else { "" }
+                v.text("cnt", count_txt, v.style(ui.Style { color: .Some(p.fg_muted), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }))
+                v.space()
+                v.text("hk", "Enter/Down results | b bookmark | Tab scope | Esc close", v.style(ui.Style { color: .Some(p.fg_subtle), font: ui.Font.sized(11.5, ui.FACE_REGULAR) }))
+            }
+        }
+    }
+}

@@ -1,0 +1,440 @@
+/// JSON-RPC 2.0 protocol types and NDJSON framing for `posh bridge`.
+namespace posh_blood.bridge
+
+pub const PROTOCOL_VERSION: u64 = 1u64
+
+pub const CODE_PARSE_ERROR: i32 = -32700i32
+pub const CODE_INVALID_REQUEST: i32 = -32600i32
+pub const CODE_METHOD_NOT_FOUND: i32 = -32601i32
+pub const CODE_INVALID_PARAMS: i32 = -32602i32
+pub const CODE_INTERNAL_ERROR: i32 = -32603i32
+pub const CODE_REQUEST_CANCELED: i32 = -32800i32
+pub const CODE_PROJECT_NOT_FOUND: i32 = -32001i32
+pub const CODE_DOCUMENT_NOT_FOUND: i32 = -32002i32
+pub const CODE_IMAGE_UNAVAILABLE: i32 = -32004i32
+pub const CODE_SYNC_RUNNING: i32 = -32005i32
+pub const CODE_BOOKMARK_ERROR: i32 = -32006i32
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct Capabilities {
+    pub sync: bool = false
+    pub images: bool = false
+    pub bookmarks: bool = false
+    pub cancel: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct HelloResult {
+    pub protocol_version: u64 = 0u64
+    pub posh_version: str = ""
+    pub docsets_host: str = ""
+    pub capabilities: Capabilities = Capabilities {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectOpenParams {
+    pub path: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetInfo {
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub display_kind: str = ""
+    pub docset_path: str = ""
+    pub is_guide: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct GitLibraryInfo {
+    pub name: str = ""
+    pub version: str = ""
+    pub remote: str = ""
+    pub revision: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ProjectOpenResult {
+    pub project_dir: str = ""
+    pub project_name: str = ""
+    pub ruby_version: str = ""
+    pub total_libraries: u64 = 0u64
+    pub docsets: Vec<DocsetInfo> = []
+    pub git_libraries: Vec<GitLibraryInfo> = []
+    pub has_installed_docs: bool = false
+    pub prompt_sync: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetScope {
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetContentsParams {
+    pub project_dir: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetContentItem {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub name: str = ""
+    pub type: str = ""
+    pub path: str = ""
+    pub filter_value: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetSection {
+    pub id: str = ""
+    pub label: str = ""
+    pub items: Vec<DocsetContentItem> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocsetContentsResult {
+    pub docset: DocsetInfo = DocsetInfo {}
+    pub sections: Vec<DocsetSection> = []
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SearchMatch {
+    pub start: u64 = 0u64
+    pub end: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchQueryParams {
+    pub project_dir: str = ""
+    pub query: str = ""
+    pub scope: Option<DocsetScope> = .None
+    pub limit: u64 = 200u64
+    pub offset: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchHit {
+    pub name: str = ""
+    pub type: str = ""
+    pub path: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub docset_kind: str = ""
+    pub snippet: str = ""
+    pub snippet_matches: Vec<SearchMatch> = []
+    pub preview: str = ""
+    pub preview_matches: Vec<SearchMatch> = []
+    pub start_line: u64 = 0u64
+    pub end_line: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SearchQueryResult {
+    pub scope_title: str = ""
+    pub results: Vec<SearchHit> = []
+    pub incomplete_index: bool = false
+    pub warning: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentOpenParams {
+    pub project_dir: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub path: str = ""
+    pub fragment: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentHeading {
+    pub id: str = ""
+    pub title: str = ""
+    pub level: u64 = 1u64
+    pub depth: u64 = 0u64
+    pub branch: str = ""
+    pub source_line: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentTarget {
+    pub ids: Vec<str> = []
+    pub source_line: u64 = 0u64
+    pub heading_index: i64 = -1i64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentImageInfo {
+    pub destination: str = ""
+    pub width: u64 = 0u64
+    pub height: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentBookmarkInfo {
+    pub enabled: bool = false
+    pub bookmarked: bool = false
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DocumentOpenResult {
+    pub ref: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub docset_kind: str = ""
+    pub relative_path: str = ""
+    pub title: str = ""
+    pub fragment: str = ""
+    pub markdown: str = ""
+    pub has_outline: bool = false
+    pub headings: Vec<DocumentHeading> = []
+    pub targets: Vec<DocumentTarget> = []
+    pub images: Vec<DocumentImageInfo> = []
+    pub bookmark: DocumentBookmarkInfo = DocumentBookmarkInfo {}
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ResolveLinkParams {
+    pub project_dir: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub current_path: str = ""
+    pub destination: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ResolveLinkResult {
+    pub kind: str = ""
+    pub target_path: str = ""
+    pub fragment: str = ""
+    pub url: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReadImageParams {
+    pub project_dir: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub kind: str = ""
+    pub current_path: str = ""
+    pub destination: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ReadImageResult {
+    pub key: str = ""
+    pub format: str = ""
+    pub width: u64 = 0u64
+    pub height: u64 = 0u64
+    pub data_base64: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BookmarksListParams {
+    pub project_dir: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BookmarkItem {
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub version: str = ""
+    pub docset_kind: str = ""
+    pub document_path: str = ""
+    pub title: str = ""
+    pub status: str = ""
+    pub error: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BookmarksListResult {
+    pub items: Vec<BookmarkItem> = []
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BookmarksSetParams {
+    pub project_dir: str = ""
+    pub library_type: str = ""
+    pub library_name: str = ""
+    pub docset_kind: str = ""
+    pub document_path: str = ""
+    pub bookmarked: bool = false
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct BookmarksSetResult {
+    pub bookmarked: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncStartParams {
+    pub project_dir: str = ""
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SyncStartResult {
+    pub sync_id: u64 = 0u64
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SyncCancelParams {
+    pub sync_id: u64 = 0u64
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SyncCancelResult {
+    pub cancelled: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncStageInfo {
+    pub id: str = ""
+    pub title: str = ""
+    pub active: bool = false
+    pub done: bool = false
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncProgressParams {
+    pub sync_id: u64 = 0u64
+    pub stage: u64 = 0u64
+    pub stage_name: str = ""
+    pub title: str = ""
+    pub done: bool = false
+    pub stages: Vec<SyncStageInfo> = []
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct SyncCoverage {
+    pub total: u64 = 0u64
+    pub covered: u64 = 0u64
+    pub local: u64 = 0u64
+    pub to_sync: u64 = 0u64
+    pub unavailable: u64 = 0u64
+}
+
+@derive(std.Json, Eq, Show)
+pub struct UnavailableLibrary {
+    pub name: str = ""
+    pub version: str = ""
+    pub type: str = ""
+}
+
+@derive(std.Json, Eq, Show)
+pub struct SyncFinishedParams {
+    pub sync_id: u64 = 0u64
+    pub cancelled: bool = false
+    pub coverage: Option<SyncCoverage> = .None
+    pub unavailable_libraries: Option<Vec<UnavailableLibrary>> = .None
+    pub warning: str = ""
+    pub error: str = ""
+}
+
+@derive(Copy, std.Json, Eq, Show)
+pub struct CancelRequestParams {
+    pub id: i64 = 0i64
+}
+
+@derive(Eq, Show)
+pub enum WireEvent {
+    ResponseOk { id: u64, raw_result: str }
+    ResponseErr { id: u64, code: i32, message: str }
+    SyncProgress { progress: SyncProgressParams }
+    SyncFinished { finished: SyncFinishedParams }
+    ProtocolError { detail: str }
+    Disconnected { reason: str }
+}
+
+/// Encodes one JSON-RPC 2.0 request as an NDJSON line (`\n`-terminated).
+pub fn encode_request_line(id: u64, method: str, move params_json: Option<str>) -> str fails { jsonrpc.Error } {
+    let req = jsonrpc.Request {
+        id: jsonrpc.Id.Int { value: id.to_i64() }
+        method: method.clone()
+        params: move params_json
+    }
+    let line = jsonrpc.encode_message(jsonrpc.Message.Request { request: move req })?
+    line.push("\n")
+    line
+}
+
+/// Encodes a `$/cancelRequest` notification as an NDJSON line.
+pub fn encode_cancel_line(target_id: u64) -> str fails { jsonrpc.Error } {
+    let params = std.json.encode(CancelRequestParams { id: target_id.to_i64() })
+    let note = jsonrpc.Notification {
+        method: "$/cancelRequest"
+        params: .Some(move params)
+    }
+    let line = jsonrpc.encode_notification(note)?
+    line.push("\n")
+    line
+}
+
+/// Decodes one incoming NDJSON line from `posh bridge` into a typed `WireEvent`.
+pub fn decode_wire_line(line: str) -> WireEvent {
+    let trimmed = line.trim()
+    if trimmed.is_empty() {
+        return .ProtocolError { detail: "empty bridge frame" }
+    }
+    let msg = try {
+        jsonrpc.parse_message(trimmed)?
+    } catch {
+        jsonrpc.Error { .. } => return .ProtocolError { detail: "malformed JSON-RPC frame" }
+    }
+    match move msg {
+        .Response { response } => decode_response_event(move response)
+        .Notification { notification } => decode_notification_event(move notification)
+        .Request { .. } => .ProtocolError { detail: "unexpected server request" }
+    }
+}
+
+priv fn decode_response_event(move response: jsonrpc.Response) -> WireEvent {
+    let id: u64 = match response.id {
+        .Int { value } if value >= 0i64 => value.to_u64()
+        _ => 0u64
+    }
+    match move response.outcome {
+        .Result { raw } => .ResponseOk { id, raw_result: move raw }
+        .Error { error } => .ResponseErr { id, code: error.code, message: move error.message }
+    }
+}
+
+priv fn decode_notification_event(move note: jsonrpc.Notification) -> WireEvent {
+    let raw = match move note.params {
+        .Some(p) => move p
+        .None => return .ProtocolError { detail: "missing notification params" }
+    }
+    if note.method == "sync/progress" {
+        let progress = try {
+            std.json.decode<SyncProgressParams>(raw)?
+        } catch {
+            std.json.Bad { .. } => return .ProtocolError { detail: "invalid sync/progress params" }
+        }
+        return .SyncProgress { progress: move progress }
+    }
+    if note.method == "sync/finished" {
+        let finished = try {
+            std.json.decode<SyncFinishedParams>(raw)?
+        } catch {
+            std.json.Bad { .. } => return .ProtocolError { detail: "invalid sync/finished params" }
+        }
+        return .SyncFinished { finished: move finished }
+    }
+    .ProtocolError { detail: "unknown notification: ${note.method}" }
+}

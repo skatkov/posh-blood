@@ -1,0 +1,130 @@
+/// Debounced global and docset-scoped live search state mirroring `posh/tui/search.go`.
+namespace posh_blood.state
+
+pub const SEARCH_DEBOUNCE_MS: u64 = 75u64
+pub const MAX_SEARCH_RESULTS: u64 = 200u64
+pub const GLOBAL_SEARCH_TITLE: str = "Search all libraries"
+
+@derive(Eq, Show)
+pub enum SearchScope {
+    Global
+    Docset {
+        scope: posh_blood.bridge.DocsetScope
+        title: str
+    }
+}
+
+pub struct SearchState {
+    pub open: bool = false
+    pub editing: bool = true
+    pub query: str = ""
+    pub scope: SearchScope = .Global
+    pub debounce_gen: u64 = 0u64
+    pub in_flight_id: Option<u64> = .None
+    pub results: Vec<posh_blood.bridge.SearchHit> = []
+    pub selected: u64 = 0u64
+    pub complete: bool = false
+    pub incomplete_index: bool = false
+    pub error_message: str = ""
+}
+
+pub fn SearchState.new() -> SearchState {
+    SearchState {}
+}
+
+pub fn SearchState.scope_title(s: SearchState) -> str {
+    match s.scope {
+        .Global => GLOBAL_SEARCH_TITLE
+        .Docset { title, .. } => title.clone()
+    }
+}
+
+pub fn SearchState.open_with_scope(mut s: SearchState, move scope: SearchScope) -> Option<u64> {
+    let cancel = s.in_flight_id
+    s.in_flight_id = .None
+    s.open = true
+    s.editing = true
+    s.scope = move scope
+    s.query = ""
+    s.results.clear()
+    s.selected = 0u64
+    s.complete = false
+    s.incomplete_index = false
+    s.error_message = ""
+    s.debounce_gen += 1u64
+    cancel
+}
+
+pub fn SearchState.close(mut s: SearchState) -> Option<u64> {
+    let cancel = s.in_flight_id
+    s.in_flight_id = .None
+    s.open = false
+    s.editing = false
+    s.debounce_gen += 1u64
+    cancel
+}
+
+/// Updates query text, invalidates previous in-flight search, and returns `(cancel_id, debounce_gen)`.
+pub fn SearchState.set_query(mut s: SearchState, next_query: str) -> (Option<u64>, u64) {
+    let cancel = s.in_flight_id
+    s.in_flight_id = .None
+    s.editing = true
+    s.query = next_query.clone()
+    s.complete = false
+    s.incomplete_index = false
+    s.error_message = ""
+    s.results.clear()
+    s.selected = 0u64
+    s.debounce_gen += 1u64
+    (cancel, s.debounce_gen)
+}
+
+/// Marks request `req_id` as active if `gen` still matches the latest query edit.
+pub fn SearchState.begin_request(mut s: SearchState, gen: u64, req_id: u64) -> bool {
+    if !s.open || gen != s.debounce_gen || s.query.trim().is_empty() {
+        return false
+    }
+    s.in_flight_id = .Some(req_id)
+    true
+}
+
+/// Applies search response only if `req_id` matches the active in-flight search.
+pub fn SearchState.apply_results(mut s: SearchState, req_id: u64, move res: posh_blood.bridge.SearchQueryResult) -> bool {
+    if s.in_flight_id != .Some(req_id) {
+        return false
+    }
+    s.in_flight_id = .None
+    s.complete = true
+    s.incomplete_index = res.incomplete_index
+    s.error_message = ""
+    s.results = move res.results
+    s.selected = 0u64
+    true
+}
+
+pub fn SearchState.apply_error(mut s: SearchState, req_id: u64, message: str) -> bool {
+    if s.in_flight_id != .Some(req_id) {
+        return false
+    }
+    s.in_flight_id = .None
+    s.complete = true
+    s.error_message = message.clone()
+    s.results.clear()
+    s.selected = 0u64
+    true
+}
+
+pub fn SearchState.move_selection(mut s: SearchState, delta: i64) {
+    let n = s.results.len()
+    if n == 0u64 {
+        s.selected = 0u64
+        return
+    }
+    if delta < 0i64 {
+        let step = (-delta).to_u64()
+        s.selected = if step >= s.selected { 0u64 } else { s.selected - step }
+    } else {
+        let next = s.selected + delta.to_u64()
+        s.selected = if next >= n { n - 1u64 } else { next }
+    }
+}

@@ -1,0 +1,390 @@
+/// Converts Markdown + POSH bridge anchor/image metadata into a `ParsedDocument` via `pkg/md`.
+namespace posh_blood.markdown
+
+priv struct ParseCtx {
+    pub blocks: Vec<DocBlock> = []
+    pub line_starts: Vec<u64> = []
+    pub quote_depth: u64 = 0u64
+    pub list_depth: u64 = 0u64
+    pub list_counters: Vec<u64> = []
+    pub pending_marker: Option<str> = .None
+    pub image_dims: Map<str, (u64, u64)> = Map.new()
+}
+
+/// Parses `markdown` using `pkg/md` GFM mode and links every bridge `DocumentTarget`
+/// (headings and `<a id="...">` anchors) to its exact rendered block index.
+pub fn parse_document(
+    markdown: str,
+    targets: [posh_blood.bridge.DocumentTarget],
+    images: [posh_blood.bridge.DocumentImageInfo],
+) -> ParsedDocument {
+    let ctx = ParseCtx { line_starts: compute_line_starts(markdown) }
+    let i: u64 = 0u64
+    while i < images.len() {
+        ctx.image_dims.insert(images[i].destination.clone(), (images[i].width, images[i].height))
+        i += 1u64
+    }
+
+    md.parse_events(markdown, .Gfm) { batch, mut inlines =>
+        let ev_idx: u64 = 0u64
+        while ev_idx < batch.events.len() {
+            let src_line = line_for_offset(ctx.line_starts, batch.sources[ev_idx].start)
+            handle_block_event(mut ctx, batch, ev_idx, src_line, mut inlines)
+            ev_idx += 1u64
+        }
+    }
+
+    let doc = ParsedDocument { blocks: move ctx.blocks }
+    index_bridge_targets(mut doc, targets)
+    doc
+}
+
+priv fn compute_line_starts(markdown: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0u64]
+    let bytes: [u8] = markdown
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == '\n' {
+            starts.push(i + 1u64)
+        }
+        i += 1u64
+    }
+    starts
+}
+
+priv fn line_for_offset(starts: Vec<u64>, offset: u64) -> u64 {
+    let lo: u64 = 0u64
+    let hi: u64 = starts.len()
+    while lo + 1u64 < hi {
+        let mid = lo + (hi - lo) / 2u64
+        if starts[mid] <= offset {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    lo
+}
+
+priv fn handle_block_event(
+    mut ctx: ParseCtx,
+    batch: md.Batch,
+    ev_idx: u64,
+    src_line: u64,
+    mut inlines: md.Inlines,
+) {
+    match batch.events[ev_idx] {
+        .Quote { count } => { ctx.quote_depth += count }
+        .EndQuote { count } => {
+            ctx.quote_depth = if count >= ctx.quote_depth { 0u64 } else { ctx.quote_depth - count }
+        }
+        .Item { kind, task, .. } => {
+            let marker = match kind {
+                .Ordered { start, .. } => {
+                    let num = if ctx.list_counters.len() > ctx.list_depth {
+                        let cur = ctx.list_counters[ctx.list_depth] + 1u64
+                        ctx.list_counters[ctx.list_depth] = cur
+                        cur
+                    } else {
+                        let extra = ctx.list_depth - ctx.list_counters.len() + 1u64
+                        ctx.list_counters.reserve(extra)
+                        while ctx.list_counters.len() < ctx.list_depth {
+                            ctx.list_counters.push(0u64)
+                        }
+                        ctx.list_counters.push(start)
+                        start
+                    }
+                    "${num}."
+                }
+                .Bullet { .. } => {
+                    match task {
+                        .Checked => "[x]"
+                        .Unchecked => "[ ]"
+                        .None => "•"
+                    }
+                }
+            }
+            ctx.pending_marker = .Some(move marker)
+            ctx.list_depth += 1u64
+        }
+        .EndItem => {
+            if ctx.list_depth > 0u64 { ctx.list_depth -= 1u64 }
+            ctx.pending_marker = .None
+        }
+        .EndList { count, .. } => {
+            ctx.list_depth = if count >= ctx.list_depth { 0u64 } else { ctx.list_depth - count }
+            while ctx.list_counters.len() > ctx.list_depth {
+                let _ = try { ctx.list_counters.pop()? } catch { NotFound {} => break }
+            }
+            ctx.pending_marker = .None
+        }
+        .Heading { level, text } => {
+            let slice = text.slice(batch.text)
+            let (runs, plain, _imgs) = parse_inlines(mut inlines, slice)
+            ctx.blocks.push(DocBlock {
+                source_line: src_line
+                plain_text: move plain
+                kind: .Heading { level, runs: move runs }
+            })
+        }
+        .Para { text, .. } => {
+            let slice = text.slice(batch.text)
+            let (runs, plain, imgs) = parse_inlines(mut inlines, slice)
+            let marker_opt = std.mem.take(mut ctx.pending_marker)
+            if move marker_opt is .Some(marker) {
+                let depth = if ctx.list_depth > 0u64 { ctx.list_depth - 1u64 } else { 0u64 }
+                ctx.blocks.push(DocBlock {
+                    source_line: src_line
+                    plain_text: move plain
+                    kind: .ListItem { marker: move marker, depth, runs: move runs, quote_depth: ctx.quote_depth }
+                })
+            } else if !plain.trim().is_empty() || imgs.len() == 0u64 {
+                ctx.blocks.push(DocBlock {
+                    source_line: src_line
+                    plain_text: move plain
+                    kind: .Paragraph { runs: move runs, quote_depth: ctx.quote_depth }
+                })
+            }
+            // Emit standalone inline images referenced in this paragraph
+            let img_i: u64 = 0u64
+            while img_i < imgs.len() {
+                let (dest, alt) = imgs[img_i].clone()
+                if ctx.image_dims.lookup(dest) is .Some(dims) {
+                    let (w, h) = dims
+                    ctx.blocks.push(DocBlock {
+                        source_line: src_line
+                        plain_text: alt.clone()
+                        kind: .ImageBlock { destination: move dest, alt: move alt, width: w, height: h }
+                    })
+                }
+                img_i += 1u64
+            }
+        }
+        .Code { info, text } => {
+            let lang = std.text.from_utf8_lossy(info.slice(batch.text)).trim()
+            let raw = std.text.from_utf8_lossy(text.slice(batch.text))
+            let raw_lines = raw.lines()
+            let highlighted = highlight_code_block(lang, raw)
+            let code_lines = Vec.with_capacity<CodeLine>(raw_lines.len())
+            let li: u64 = 0u64
+            while li < raw_lines.len() {
+                let spans = if li < highlighted.len() { highlighted[li].clone() } else { [] }
+                code_lines.push(CodeLine { text: raw_lines[li].clone(), spans: move spans })
+                li += 1u64
+            }
+            ctx.blocks.push(DocBlock {
+                source_line: src_line
+                plain_text: raw.clone()
+                kind: .CodeBlock { language: move lang, raw: move raw, lines: move code_lines }
+            })
+        }
+        .Table { text, .. } => {
+            let table_bytes = text.slice(batch.text)
+            let table_str = std.text.from_utf8_lossy(table_bytes)
+            let raw_rows = table_str.lines()
+            let rows: Vec<TableRow> = []
+            let plain_buf = std.bytes.Bytes.new()
+            let ri: u64 = 0u64
+            while ri < raw_rows.len() {
+                // Skip GFM separator row (index 1: | --- | --- |)
+                if ri == 1u64 && is_table_separator(raw_rows[ri]) {
+                    ri += 1u64
+                    continue
+                }
+                let cell_spans: Vec<md.Span> = []
+                let row_bytes: [u8] = raw_rows[ri]
+                md.split_table_row(row_bytes, mut cell_spans)
+                let cells = Vec.with_capacity<str>(cell_spans.len())
+                let ci: u64 = 0u64
+                while ci < cell_spans.len() {
+                    let cell_text = std.text.from_utf8_lossy(cell_spans[ci].slice(row_bytes)).trim()
+                    if plain_buf.len() > 0u64 { plain_buf.push_str("  ") }
+                    plain_buf.push_str(cell_text)
+                    cells.push(move cell_text)
+                    ci += 1u64
+                }
+                if cells.len() > 0u64 {
+                    rows.push(TableRow { cells: move cells, is_header: ri == 0u64 })
+                }
+                ri += 1u64
+            }
+            if rows.len() > 0u64 {
+                let plain = std.text.from_utf8_lossy(plain_buf.view_of())
+                ctx.blocks.push(DocBlock {
+                    source_line: src_line
+                    plain_text: move plain
+                    kind: .Table { rows: move rows }
+                })
+            }
+        }
+        .Rule => {
+            ctx.blocks.push(DocBlock { source_line: src_line, plain_text: "", kind: .Rule })
+        }
+        .Raw { .. } => {}
+    }
+}
+
+priv fn is_table_separator(line: str) -> bool {
+    let bytes: [u8] = line
+    let has_dash = false
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == '-' { has_dash = true }
+        else if b != '|' && b != ':' && b != ' ' && b != '\t' { return false }
+        i += 1u64
+    }
+    has_dash
+}
+
+priv fn parse_inlines(mut sc: md.Inlines, slice: [u8]) -> (Vec<InlineRun>, str, Vec<(str, str)>) {
+    let runs: Vec<InlineRun> = []
+    let plain = std.bytes.Bytes.new()
+    let images: Vec<(str, str)> = []
+    let bold_depth: u64 = 0u64
+    let em_depth: u64 = 0u64
+    let del_depth: u64 = 0u64
+    let link_stack: Vec<str> = []
+    let in_image = false
+    let cur_img_dest = ""
+    let cur_img_alt = std.bytes.Bytes.new()
+
+    sc.parse(slice) { ev =>
+        match ev {
+            .Text { text } => {
+                let s = std.text.from_utf8_lossy(text)
+                if in_image {
+                    cur_img_alt.push_str(s)
+                } else {
+                    plain.push_str(s)
+                    let link_dest: Option<str> = if link_stack.len() > 0u64 {
+                        .Some(link_stack[link_stack.len() - 1u64].clone())
+                    } else { .None }
+                    let style = InlineStyle {
+                        bold: bold_depth > 0u64
+                        italic: em_depth > 0u64
+                        strike: del_depth > 0u64
+                        code: false
+                        link: link_dest.is_some()
+                    }
+                    runs.push(InlineRun { text: move s, style, link_dest: move link_dest })
+                }
+            }
+            .Code { text } => {
+                let s = std.text.from_utf8_lossy(text)
+                if in_image {
+                    cur_img_alt.push_str(s)
+                } else {
+                    plain.push_str(s)
+                    let link_dest: Option<str> = if link_stack.len() > 0u64 {
+                        .Some(link_stack[link_stack.len() - 1u64].clone())
+                    } else { .None }
+                    let style = InlineStyle {
+                        bold: bold_depth > 0u64
+                        italic: em_depth > 0u64
+                        strike: del_depth > 0u64
+                        code: true
+                        link: link_dest.is_some()
+                    }
+                    runs.push(InlineRun { text: move s, style, link_dest: move link_dest })
+                }
+            }
+            .Autolink { kind, text, .. } => {
+                let raw = std.text.from_utf8_lossy(text)
+                let dest = match kind {
+                    .Www => "http://$raw"
+                    .Email => "mailto:$raw"
+                    _ => raw.clone()
+                }
+                plain.push_str(raw)
+                let style = InlineStyle {
+                    bold: bold_depth > 0u64
+                    italic: em_depth > 0u64
+                    strike: del_depth > 0u64
+                    code: false
+                    link: true
+                }
+                runs.push(InlineRun { text: move raw, style, link_dest: .Some(move dest) })
+            }
+            .Open { tag } => {
+                match tag {
+                    .Strong => { bold_depth += 1u64 }
+                    .Em => { em_depth += 1u64 }
+                    .Del => { del_depth += 1u64 }
+                }
+            }
+            .Close { tag } => {
+                match tag {
+                    .Strong => { if bold_depth > 0u64 { bold_depth -= 1u64 } }
+                    .Em => { if em_depth > 0u64 { em_depth -= 1u64 } }
+                    .Del => { if del_depth > 0u64 { del_depth -= 1u64 } }
+                }
+            }
+            .Link { dest, .. } => {
+                link_stack.push(std.text.from_utf8_lossy(dest))
+            }
+            .EndLink => {
+                if link_stack.len() > 0u64 {
+                    let _ = try { link_stack.pop()? } catch { NotFound {} => return }
+                }
+            }
+            .Image { dest, .. } => {
+                in_image = true
+                cur_img_dest = std.text.from_utf8_lossy(dest)
+                cur_img_alt.clear()
+            }
+            .EndImage => {
+                in_image = false
+                let alt = std.text.from_utf8_lossy(cur_img_alt.view_of())
+                images.push((cur_img_dest.clone(), move alt))
+                cur_img_dest = ""
+                cur_img_alt.clear()
+            }
+            .Break { .. } => {
+                if !in_image {
+                    plain.push_str(" ")
+                    runs.push(InlineRun { text: " " })
+                }
+            }
+            .Html { .. } => {}
+        }
+    }
+
+    let plain_str = std.text.from_utf8_lossy(plain.view_of())
+    (move runs, move plain_str, move images)
+}
+
+priv fn index_bridge_targets(mut doc: ParsedDocument, targets: [posh_blood.bridge.DocumentTarget]) {
+    let i: u64 = 0u64
+    while i < targets.len() {
+        let target = targets[i]
+        let block_ix = find_block_for_line(doc.blocks, target.source_line)
+        let heading_opt: Option<u64> = if target.heading_index >= 0i64 {
+            .Some(target.heading_index.to_u64())
+        } else { .None }
+        let j: u64 = 0u64
+        while j < target.ids.len() {
+            let id = target.ids[j]
+            doc.anchor_blocks.insert(id.clone(), block_ix)
+            doc.anchor_blocks.insert(ascii_lower(id), block_ix)
+            if heading_opt is .Some(h_ix) {
+                doc.anchor_headings.insert(id.clone(), h_ix)
+                doc.anchor_headings.insert(ascii_lower(id), h_ix)
+            }
+            j += 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn find_block_for_line(blocks: Vec<DocBlock>, target_line: u64) -> u64 {
+    if blocks.len() == 0u64 { return 0u64 }
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        if blocks[i].source_line >= target_line {
+            return i
+        }
+        i += 1u64
+    }
+    blocks.len() - 1u64
+}

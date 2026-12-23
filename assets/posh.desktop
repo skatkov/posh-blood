@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=POSH
+Comment=Offline Ruby and gem documentation browser
+Exec=/home/sk/Code/posh-blood/posh-blood --posh-bin /home/sk/Code/posh/posh %f
+Icon=posh
+Terminal=false
+Categories=Development;Documentation;
+StartupWMClass=posh

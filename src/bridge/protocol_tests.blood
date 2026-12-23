@@ -1,0 +1,97 @@
+namespace posh_blood.bridge
+
+test "encode request and cancel lines" {
+    let params = std.json.encode(ProjectOpenParams { path: "/tmp/app" })
+    let line = encode_request_line(7u64, "project/open", move .Some(move params)) catch {
+        jsonrpc.Error { .. } => { assert false; "" }
+    }
+    assert line.ends_with("\n")
+    assert line.contains("\"id\":7")
+    assert line.contains("\"method\":\"project/open\"")
+
+    let cancel = encode_cancel_line(7u64) catch {
+        jsonrpc.Error { .. } => { assert false; "" }
+    }
+    assert cancel.ends_with("\n")
+    assert cancel.contains("\"method\":\"$/cancelRequest\"")
+    assert cancel.contains("\"id\":7")
+}
+
+test "decode response ok, error, and sync notifications" {
+    let ok_ev = decode_wire_line(r#"{"jsonrpc":"2.0","id":3,"result":{"protocol_version":1,"posh_version":"0.46.0","docsets_host":"https://trove.poshtui.com","capabilities":{"sync":true,"images":true,"bookmarks":true,"cancel":true}}}"#)
+    match move ok_ev {
+        .ResponseOk { id, raw_result } => {
+            assert id == 3u64
+            let hello = std.json.decode<HelloResult>(raw_result) catch {
+                std.json.Bad { .. } => { assert false; HelloResult {} }
+            }
+            assert hello.protocol_version == PROTOCOL_VERSION
+            assert hello.posh_version == "0.46.0"
+            assert hello.capabilities.sync && hello.capabilities.images
+        }
+        _ => assert false
+    }
+
+    let err_ev = decode_wire_line(r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32001,"message":"no Gemfile.lock"}}"#)
+    match move err_ev {
+        .ResponseErr { id, code, message } => {
+            assert id == 9u64
+            assert code == CODE_PROJECT_NOT_FOUND
+            assert message == "no Gemfile.lock"
+        }
+        _ => assert false
+    }
+
+    let prog_ev = decode_wire_line(r#"{"jsonrpc":"2.0","method":"sync/progress","params":{"sync_id":2,"stage":1,"stage_name":"download","title":"Download [1/4]","done":false,"stages":[{"id":"check","title":"Check","active":false,"done":true},{"id":"download","title":"Download [1/4]","active":true,"done":false},{"id":"import","title":"Import","active":false,"done":false}]}}"#)
+    match move prog_ev {
+        .SyncProgress { progress } => {
+            assert progress.sync_id == 2u64
+            assert progress.stage == 1u64
+            assert progress.stage_name == "download"
+            assert progress.stages.len() == 3u64
+        }
+        _ => assert false
+    }
+
+    let fin_ev = decode_wire_line(r#"{"jsonrpc":"2.0","method":"sync/finished","params":{"sync_id":2,"cancelled":false,"coverage":{"total":4,"covered":4,"local":1,"to_sync":3,"unavailable":0},"unavailable_libraries":[],"warning":"","error":""}}"#)
+    match move fin_ev {
+        .SyncFinished { finished } => {
+            assert finished.sync_id == 2u64
+            assert !finished.cancelled
+            assert finished.coverage is .Some(_)
+        }
+        _ => assert false
+    }
+
+    // Go encodes nil slices as JSON `null` (e.g. when sync fails on free limit or network error)
+    let fin_err_ev = decode_wire_line(r#"{"jsonrpc":"2.0","method":"sync/finished","params":{"sync_id":1,"cancelled":false,"coverage":null,"unavailable_libraries":null,"warning":"","error":"Monthly free limit reached. Purchase a license at https://poshtui.com for unlimited access"}}"#)
+    match move fin_err_ev {
+        .SyncFinished { finished } => {
+            assert finished.sync_id == 1u64
+            assert finished.coverage.is_none()
+            assert finished.unavailable_libraries.is_none()
+            assert finished.error.contains("Monthly free limit reached")
+        }
+        _ => assert false
+    }
+}
+
+test "drain_complete_lines buffers partial frames across reads" {
+    let buf = std.bytes.Bytes.new()
+    let cursor: u64 = 0u64
+    let out: Vec<WireEvent> = []
+
+    buf.push_str(r#"{"jsonrpc":"2.0","id":1,"result":{"bookmarked":true}}"#)
+    drain_complete_lines(mut buf, mut cursor, mut out)
+    assert out.len() == 0u64
+
+    buf.push_str("\n{\"jsonrpc\":\"2.0\",\"id\":2")
+    drain_complete_lines(mut buf, mut cursor, mut out)
+    assert out.len() == 1u64
+    assert buf.len() > 0u64
+
+    buf.push_str(",\"result\":{\"bookmarked\":false}}\n")
+    drain_complete_lines(mut buf, mut cursor, mut out)
+    assert out.len() == 2u64
+    assert buf.len() == 0u64
+}
