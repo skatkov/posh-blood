@@ -477,6 +477,9 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenDocset { index } => {
             if index < s.docsets.len() {
                 let docset = s.docsets[index].clone()
+                if find_pos_in(s.filtered_docset_indices(), index) is .Some(pos) {
+                    s.docset_selected = pos
+                }
                 s.active_pane = .Sidebar
                 s.sidebar_filter = ""
                 s.active_input = .None
@@ -729,9 +732,16 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.active_docset is .Some(ds) {
                 let items = s.current_section_items()
                 if index < items.len() {
+                    if find_pos_in(s.filtered_content_indices(), index) is .Some(pos) {
+                        s.content_selected = pos
+                    }
                     let item = items[index].clone()
                     let (path, frag) = split_fragment(item.path)
                     s.active_pane = .Reader
+                    if s.active_input != .None {
+                        s.active_input = .None
+                        cmds.focus(ui.Id.none())
+                    }
                     s.request_open_document(DocLocation {
                         library_type: ds.docset.library_type.clone()
                         library_name: ds.docset.library_name.clone()
@@ -745,6 +755,9 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .OpenBookmarkItem { index } => {
             if index < s.bookmark_items.len() {
+                if find_pos_in(s.filtered_bookmark_indices(), index) is .Some(pos) {
+                    s.bookmark_selected = pos
+                }
                 let item = s.bookmark_items[index].clone()
                 if item.status == "missing_from_gemfile" {
                     s.set_status(.Warn, "Cannot open bookmark: ${item.library_type} \"${item.library_name}\" is not in Gemfile.lock", mut cmds)
@@ -759,6 +772,10 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                     return
                 }
                 s.active_pane = .Reader
+                if s.active_input != .None {
+                    s.active_input = .None
+                    cmds.focus(ui.Id.none())
+                }
                 s.request_open_document(DocLocation {
                     library_type: item.library_type
                     library_name: item.library_name
@@ -1115,6 +1132,7 @@ priv fn AppState.handle_response_ok(mut s: AppState, id: u64, move kind: Request
 
             let initial_frag = res.fragment.clone()
             let bm_err = res.bookmark.error.clone()
+            s.sync_sidebar_selection_to_doc(res)
             s.current_doc = .Some(move res)
             if !bm_err.is_empty() {
                 s.set_status(.Error, "Bookmark unavailable: $bm_err", mut cmds)
@@ -1321,6 +1339,36 @@ priv fn AppState.scroll_to_block(mut s: AppState, target_block: u64) {
     }
     let max_y = s.max_reader_scroll()
     s.reader_scroll_y = clamp_f32(y, 0.0, max_y)
+}
+
+priv fn AppState.sync_sidebar_selection_to_doc(mut s: AppState, doc: posh_blood.bridge.DocumentOpenResult) {
+    if s.active_docset is .Some(ds) {
+        if ds.docset.library_type == doc.library_type
+            && ds.docset.library_name == doc.library_name
+            && ds.docset.version == doc.version
+            && ds.docset.kind == doc.docset_kind {
+            let items = s.current_section_items()
+            let vis = s.filtered_content_indices()
+            let pos: u64 = 0u64
+            while pos < vis.len() {
+                let idx = vis[pos]
+                if idx < items.len() && strip_fragment(items[idx].path) == doc.relative_path {
+                    s.content_selected = pos
+                    break
+                }
+                pos += 1u64
+            }
+        }
+    }
+}
+
+priv fn find_pos_in(indices: Vec<u64>, target: u64) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < indices.len() {
+        if indices[i] == target { return .Some(i) }
+        i += 1u64
+    }
+    .None
 }
 
 priv fn split_fragment(path: str) -> (str, str) {

@@ -55,8 +55,11 @@ pub fn draw_reader(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh
         v.on_input { move ev =>
             match ev.kind {
                 .Wheel { dy, .. } => .Send(.ReaderScroll { delta_y: dy })
-                .Down { button: .Left, .. } => {
-                    if s.selection.active {
+                .Down { button: .Left, clicks } => {
+                    if ev.mods.shift || clicks >= 2u32 {
+                        let block_ix = block_index_at_y(s.parsed_doc, s.reader_scroll_y + ev.y, s.reader_viewport_w)
+                        .Send(.SelectBlock { block_index: block_ix, extend: ev.mods.shift && s.selection.active })
+                    } else if s.selection.active {
                         .Send(.ClearSelection)
                     } else {
                         .Send(.FocusPane { pane: .Reader })
@@ -205,21 +208,6 @@ priv fn draw_doc_block(
                 .ImageBlock { destination, alt, width, height } => draw_image_block(s, destination, alt, width, height, p, mut v)
                 .Rule => ui.kit.divider_h(mut v, "hr", ui_theme)
             }
-        }
-    }
-    v.on_input { move ev =>
-        match ev.kind {
-            .Wheel { dy, .. } => .Send(.ReaderScroll { delta_y: dy })
-            .Down { button: .Left, clicks } => {
-                if ev.mods.shift || clicks >= 2u32 {
-                    .Send(.SelectBlock { block_index: block_ix, extend: ev.mods.shift && s.selection.active })
-                } else if s.selection.active {
-                    .Send(.ClearSelection)
-                } else {
-                    .Send(.FocusPane { pane: .Reader })
-                }
-            }
-            _ => .Pass
         }
     }
 }
@@ -511,6 +499,23 @@ priv fn draw_bridge_error_state(s: posh_blood.state.AppState, p: Palette, mut v:
 
 priv fn resolve_run_face(st: posh_blood.markdown.InlineStyle, base_face: u8) -> u8 {
     if st.code { ui.FACE_MONO } else if st.bold { ui.FACE_BOLD } else { base_face }
+}
+
+priv fn block_index_at_y(doc: posh_blood.markdown.ParsedDocument, abs_y: f32, viewport_w: f32) -> u64 {
+    let n = doc.blocks.len()
+    if n == 0u64 { return 0u64 }
+    let target = if abs_y < 0.0 { 0.0 } else { abs_y }
+    let y: f32 = 0.0
+    let i: u64 = 0u64
+    while i < n {
+        let h = posh_blood.markdown.estimate_block_height(doc.blocks[i], viewport_w)
+        if y + h > target || i + 1u64 == n {
+            return i
+        }
+        y += h
+        i += 1u64
+    }
+    n - 1u64
 }
 
 /// Computes the realized `ui.ListAt` slice of document blocks visible at `scroll_y`.

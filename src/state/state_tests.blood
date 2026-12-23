@@ -196,3 +196,58 @@ test "sync cancel handles pre-start race, cancelled=false recovery, and RPC erro
     assert !app.sync.syncing && !app.sync.canceling
     assert app.status.tone == .Error
 }
+
+test "picking docset items, bookmarks, and docsets updates sidebar selected highlight" {
+    let app = AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<Msg>()
+    let ds = posh_blood.bridge.DocsetInfo {
+        library_type: "gem"
+        library_name: "activemodel"
+        version: "8.1.0"
+        kind: "rdoc"
+        display_kind: "rdoc"
+    }
+    app.docsets = [
+        posh_blood.bridge.DocsetInfo { library_type: "gem", library_name: "actionpack", version: "8.1.0", kind: "rdoc", display_kind: "rdoc" }
+        ds.clone()
+    ]
+    app.update(.OpenDocset { index: 1u64 }, mut cmds)
+    assert app.docset_selected == 1u64
+
+    app.active_docset = .Some(posh_blood.bridge.DocsetContentsResult {
+        docset: ds.clone()
+        sections: [
+            posh_blood.bridge.DocsetSection {
+                id: "classes"
+                label: "classes"
+                items: [
+                    posh_blood.bridge.DocsetContentItem { title: "ActiveModel", path: "ActiveModel.md", filter_value: "ActiveModel" }
+                    posh_blood.bridge.DocsetContentItem { title: "ActiveModel::API", path: "ActiveModel/API.md", filter_value: "ActiveModel::API" }
+                    posh_blood.bridge.DocsetContentItem { title: "ActiveModel::AttributeAssignment", path: "ActiveModel/AttributeAssignment.md", filter_value: "ActiveModel::AttributeAssignment" }
+                ]
+            }
+        ]
+    })
+    assert app.content_selected == 0u64
+
+    // Clicking the 3rd item updates content_selected to 2
+    app.update(.OpenDocumentItem { index: 2u64 }, mut cmds)
+    assert app.content_selected == 2u64
+    assert app.active_pane == .Reader
+
+    // Filtering then clicking a filtered item sets content_selected to its filtered position
+    app.update(.FilterChanged { value: "API" }, mut cmds)
+    assert app.filtered_content_indices() == [1u64]
+    app.update(.OpenDocumentItem { index: 1u64 }, mut cmds)
+    assert app.content_selected == 0u64
+    assert app.active_input == .None
+
+    // Clicking a bookmark updates bookmark_selected
+    app.sidebar_filter = ""
+    app.bookmark_items = [
+        posh_blood.bridge.BookmarkItem { library_type: "gem", library_name: "activemodel", version: "8.1.0", docset_kind: "rdoc", document_path: "ActiveModel.md", title: "ActiveModel", status: "available" }
+        posh_blood.bridge.BookmarkItem { library_type: "gem", library_name: "activemodel", version: "8.1.0", docset_kind: "rdoc", document_path: "ActiveModel/API.md", title: "API", status: "available" }
+    ]
+    app.update(.OpenBookmarkItem { index: 1u64 }, mut cmds)
+    assert app.bookmark_selected == 1u64
+}

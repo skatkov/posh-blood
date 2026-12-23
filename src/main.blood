@@ -124,7 +124,7 @@ priv fn cursor_for_hover(hover: ui.Id, dragging: bool) -> ui.PointerCursor {
         || hover == body.child("split_right") {
         return .ResizeEW
     }
-    if hover.is_none() {
+    if hover.is_none() || hover == body.child("reader").child("doc_viewport") {
         return .Default
     }
     if hover == body.child("sidebar").child("filter_row").child("filter_box")
