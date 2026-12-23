@@ -370,8 +370,9 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .ToggleTheme => { s.theme = s.theme.toggle() }
         .FocusPane { pane } => {
             s.active_pane = pane
-            if s.active_input is .SidebarFilter && pane != .Sidebar {
+            if s.active_input != .None {
                 s.active_input = .None
+                cmds.focus(ui.Id.none())
             }
         }
         .ToggleOutline => { s.outline_visible = !s.outline_visible }
@@ -430,6 +431,7 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 
         // --- Sidebar & filter ---
         .SwitchSidebarTab { tab } => {
+            s.active_pane = .Sidebar
             s.sidebar_tab = tab
             s.active_docset = .None
             s.sidebar_filter = ""
@@ -475,6 +477,7 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .OpenDocset { index } => {
             if index < s.docsets.len() {
                 let docset = s.docsets[index].clone()
+                s.active_pane = .Sidebar
                 s.sidebar_filter = ""
                 s.active_input = .None
                 s.active_section = 0u64
@@ -483,6 +486,7 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .CloseDocset => {
+            s.active_pane = .Sidebar
             s.active_docset = .None
             s.sidebar_filter = ""
             s.active_input = .None
@@ -490,6 +494,8 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .SelectDocsetSection { index } => {
             if s.active_docset is .Some(ds) {
                 if index < ds.sections.len() {
+                    s.active_pane = .Sidebar
+                    s.active_input = .None
                     s.active_section = index
                     s.content_selected = 0u64
                 }
@@ -511,6 +517,8 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.key("root").child("shell").child("body").child("sidebar").child("filter_row").child("filter_box"))
         }
         .FilterChanged { value } => {
+            s.active_pane = .Sidebar
+            s.active_input = .SidebarFilter
             s.sidebar_filter = move value
             s.docset_selected = 0u64
             s.content_selected = 0u64
@@ -787,8 +795,8 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             s.active_pane = .Sidebar
         }
         .ReaderScroll { delta_y } => {
-            let next = s.reader_scroll_y + delta_y
-            s.reader_scroll_y = if next < 0.0 { 0.0 } else { next }
+            let max_y = s.max_reader_scroll()
+            s.reader_scroll_y = clamp_f32(s.reader_scroll_y + delta_y, 0.0, max_y)
         }
         .JumpToHeading { index } => {
             if s.current_doc is .Some(doc) {
@@ -836,6 +844,11 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .SelectBlock { block_index, extend } => {
+            s.active_pane = .Reader
+            if s.active_input != .None {
+                s.active_input = .None
+                cmds.focus(ui.Id.none())
+            }
             if extend && s.selection.active {
                 s.selection.focus_block = block_index
             } else {
@@ -853,6 +866,11 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             }
         }
         .ClearSelection => {
+            s.active_pane = .Reader
+            if s.active_input != .None {
+                s.active_input = .None
+                cmds.focus(ui.Id.none())
+            }
             s.selection = posh_blood.markdown.BlockSelection {}
         }
 
@@ -866,6 +884,8 @@ pub fn AppState.update(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             cmds.focus(ui.key("root").child("shell").child("body").child("reader").child("find_bar").child("find_input"))
         }
         .FindQueryChanged { value } => {
+            s.active_pane = .Reader
+            s.active_input = .DocFind
             s.find.perform(value, s.parsed_doc)
             if s.find.current_block() is .Some(block_ix) {
                 s.scroll_to_block(block_ix)
@@ -1282,6 +1302,16 @@ priv fn AppState.scroll_to_anchor(mut s: AppState, fragment: str, mut cmds: ui.C
     }
 }
 
+pub fn AppState.max_reader_scroll(s: AppState) -> f32 {
+    let total: f32 = 0.0
+    let i: u64 = 0u64
+    while i < s.parsed_doc.blocks.len() {
+        total += posh_blood.markdown.estimate_block_height(s.parsed_doc.blocks[i], s.reader_viewport_w)
+        i += 1u64
+    }
+    if total > 180.0 { total - 180.0 } else { 0.0 }
+}
+
 priv fn AppState.scroll_to_block(mut s: AppState, target_block: u64) {
     let y: f32 = 0.0
     let i: u64 = 0u64
@@ -1289,7 +1319,8 @@ priv fn AppState.scroll_to_block(mut s: AppState, target_block: u64) {
         y += posh_blood.markdown.estimate_block_height(s.parsed_doc.blocks[i], s.reader_viewport_w)
         i += 1u64
     }
-    s.reader_scroll_y = y
+    let max_y = s.max_reader_scroll()
+    s.reader_scroll_y = clamp_f32(y, 0.0, max_y)
 }
 
 priv fn split_fragment(path: str) -> (str, str) {

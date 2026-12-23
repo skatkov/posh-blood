@@ -55,6 +55,13 @@ pub fn draw_reader(s: posh_blood.state.AppState, p: Palette, mut v: ui.View<posh
         v.on_input { move ev =>
             match ev.kind {
                 .Wheel { dy, .. } => .Send(.ReaderScroll { delta_y: dy })
+                .Down { button: .Left, .. } => {
+                    if s.selection.active {
+                        .Send(.ClearSelection)
+                    } else {
+                        .Send(.FocusPane { pane: .Reader })
+                    }
+                }
                 _ => .Pass
             }
         }
@@ -202,7 +209,16 @@ priv fn draw_doc_block(
     }
     v.on_input { move ev =>
         match ev.kind {
-            .Down { button: .Left, .. } => .Send(.SelectBlock { block_index: block_ix, extend: ev.mods.shift })
+            .Wheel { dy, .. } => .Send(.ReaderScroll { delta_y: dy })
+            .Down { button: .Left, clicks } => {
+                if ev.mods.shift || clicks >= 2u32 {
+                    .Send(.SelectBlock { block_index: block_ix, extend: ev.mods.shift && s.selection.active })
+                } else if s.selection.active {
+                    .Send(.ClearSelection)
+                } else {
+                    .Send(.FocusPane { pane: .Reader })
+                }
+            }
             _ => .Pass
         }
     }
@@ -513,6 +529,9 @@ pub fn compute_list_window(doc: posh_blood.markdown.ParsedDocument, scroll_y: f3
         if !found_first && (y + h > scroll_y || i + 1u64 == n) {
             first = i
             within = if scroll_y > y { scroll_y - y } else { 0.0 }
+            if i + 1u64 == n && within > h * 0.75 {
+                within = h * 0.75
+            }
             found_first = true
             break
         }

@@ -196,7 +196,9 @@ pub fn bind_shortcuts(s: posh_blood.state.AppState, mut v: ui.View<posh_blood.st
             v.key(ui.KeyIn.Char { ch: 'b' }, none, .ToggleBookmarkCurrentDoc)
             v.key(ui.KeyIn.Tab, none, .ToggleOutline)
             v.key(ui.KeyIn.Backspace, none, .GoBack)
-            if !s.find.query.is_empty() {
+            if s.selection.active {
+                v.key(ui.KeyIn.Escape, none, .ClearSelection)
+            } else if !s.find.query.is_empty() {
                 v.key(ui.KeyIn.Escape, none, .FindClear)
             } else {
                 v.key(ui.KeyIn.Escape, none, .CollapseDocuments)

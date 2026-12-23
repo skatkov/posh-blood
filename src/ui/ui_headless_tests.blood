@@ -473,3 +473,79 @@ test "search and modal dialogs receive keyboard shortcuts inside their overlay s
     press_key(mut sc, mut state, .Escape, ui.Mods {})
     assert !state.confirm_quit
 }
+
+test "reader wheel scrolls over document blocks, clamps max scroll, and plain click focuses without selecting" {
+    let state = posh_blood.state.AppState.new("/tmp/demo")
+    let cmds = ui.Cmds.new<posh_blood.state.Msg>()
+    state.project_name = "demo"
+    // Build a tall document with many paragraphs so max_reader_scroll > 200
+    let long_md = "# Long Doc\n\n"
+    for i in 0..25u64 {
+        long_md.push("Paragraph $i explains Ruby methods and documentation details in depth.\n\n")
+    }
+    let doc = sample_doc_result()
+    doc.markdown = move long_md
+    state.request_open_document(posh_blood.state.DocLocation {
+        library_type: "ruby"
+        library_name: "ruby"
+        version: "3.4.2"
+        docset_kind: "api"
+        path: "String.md"
+        fragment: ""
+    }, true)
+    state.apply_wire_event(.ResponseOk {
+        id: 1u64
+        raw_result: std.json.encode(doc)
+    }, mut cmds)
+    // Start with sidebar focused + sidebar filter active to verify clicking reader restores reader focus
+    state.active_pane = .Sidebar
+    state.active_input = .SidebarFilter
+
+    let sc = ui.Scene.open<posh_blood.state.Msg>(1024u64, 1200.0, 780.0)
+    let sh = ui.FakeShell {}
+    sc.prefer(.Instant)
+    scene_step(mut sc, state, mut sh)
+
+    let block0_id = ui.key("root").child("shell").child("body").child("reader").child("doc_viewport").child("doc_list").index(0u64)
+    let b0 = sc.rect_of(block0_id) ?? ui.Rect.zero()
+    assert b0.w > 40.0 && b0.h > 10.0
+    let bx = b0.x + b0.w * 0.5
+    let by = b0.y + b0.h * 0.5
+
+    // 1. Plain left-click on a document block focuses Reader WITHOUT triggering block selection!
+    sc.input_with(mut state, .Move { x: bx, y: by }, draw_workspace, scene_on)
+    sc.input_with(mut state, .Down { x: bx, y: by }, draw_workspace, scene_on)
+    sc.input_with(mut state, .Up { x: bx, y: by }, draw_workspace, scene_on)
+    assert !state.selection.active
+    assert state.active_pane == .Reader
+    assert state.active_input == .None
+
+    // 2. Mouse wheel directly over block 0 scrolls the reader down!
+    assert state.reader_scroll_y == 0.0
+    sc.input_with(mut state, .Wheel { x: bx, y: by, dy: 96.0, dx: 0.0 }, draw_workspace, scene_on)
+    assert state.reader_scroll_y == 96.0
+
+    // 3. Overscrolling past the end clamps cleanly to max_reader_scroll and scrolls back immediately
+    let max_y = state.max_reader_scroll()
+    assert max_y > 100.0
+    sc.input_with(mut state, .Wheel { x: bx, y: by, dy: 99999.0, dx: 0.0 }, draw_workspace, scene_on)
+    assert state.reader_scroll_y == max_y
+    sc.input_with(mut state, .Wheel { x: bx, y: by, dy: -48.0, dx: 0.0 }, draw_workspace, scene_on)
+    assert state.reader_scroll_y < max_y
+
+    // 4. Keyboard `j` / `k` scroll reader cleanly after clicking content
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    let before_k = state.reader_scroll_y
+    press_key(mut sc, mut state, .Char { ch: 'k' }, ui.Mods {})
+    assert state.reader_scroll_y < before_k
+
+    // 5. Escape clears an active selection without closing the document
+    state.update(.SelectBlock { block_index: 0u64, extend: false }, mut cmds)
+    assert state.selection.active
+    sc.invalidate()
+    scene_step(mut sc, state, mut sh)
+    press_key(mut sc, mut state, .Escape, ui.Mods {})
+    assert !state.selection.active
+    assert state.current_doc.is_some()
+}
